@@ -21,6 +21,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitee.com/deep-spark/ix-device-plugin/pkg/gpuallocator"
@@ -45,23 +46,11 @@ type iluvatarDevice struct {
 	volcanoUpdateCh chan struct{}
 
 	kubeclient *kube.KubeClient
-	// reset gpu config
+	// resetClient coordinates reset with other GPU components on this node.
 	resetClient *kube.ResetClient
-}
 
-func (d *iluvatarDevice) resetGpusAndDeviceSet(uuids []string) {
-	if d.devSet.Cfg.Flags.ResetGpu && d.resetClient != nil {
-		err := d.resetClient.ResetGpus(uuids)
-		if err != nil {
-			klog.Errorf("Reset gpus failed: %v", err)
-		} else {
-			klog.Infof("Reset gpus success")
-		}
-		// Wait for GPU reset to fully complete before rebuilding DeviceSet
-		time.Sleep(3 * time.Second)
-		d.devSet = gpuallocator.BuildDeviceSet(d.devSet.Cfg)
-		d.notifyNodeResourceUpdate(nil)
-	}
+	resetHealthGraceMu    sync.RWMutex
+	resetHealthGraceUntil map[string]time.Time
 }
 
 func (d *iluvatarDevice) notifyVolcanoUpdate() {
@@ -96,10 +85,21 @@ func (d *iluvatarDevice) checkHealth() {
 		default:
 		}
 		time.Sleep(5 * time.Second)
+
+		if !ixml.IsInitialized() {
+			klog.Info("IXML is not initialized, skip health checking")
+			continue
+		}
+
 		for _, dev := range d.devSet.Devices {
 			for _, c := range dev.Chips {
+				if d.inResetHealthGrace(c.Device.ID) {
+					klog.Infof("Skip health checking in reset grace window: dev=%s", c.Device.ID)
+					continue
+				}
+
 				health, err := c.Operations.DeviceGetHealth()
-				herr := ixml.CheckDeviceError(health)
+				herr := ixml.CheckDeviceError(health, c.Operations)
 				if err != nil {
 					klog.Warningf("Unhealthy: dev:%v   err:%v\n", c.Device.ID, err)
 					c.Health = pluginapi.Unhealthy
@@ -128,6 +128,60 @@ func (d *iluvatarDevice) checkHealth() {
 			LastCount = CurrentCount
 		}
 	}
+}
+
+func (d *iluvatarDevice) setResetHealthGrace(uuid string, duration time.Duration) {
+	if uuid == "" || duration <= 0 {
+		return
+	}
+
+	until := time.Now().Add(duration)
+	d.resetHealthGraceMu.Lock()
+	if d.resetHealthGraceUntil == nil {
+		d.resetHealthGraceUntil = make(map[string]time.Time)
+	}
+	d.resetHealthGraceUntil[uuid] = until
+	d.resetHealthGraceMu.Unlock()
+
+	klog.Infof("Set reset health grace: dev=%s duration=%s until=%s", uuid, duration, until.Format(time.RFC3339Nano))
+}
+
+func (d *iluvatarDevice) setResetHealthGraceForGpus(uuids []string, duration time.Duration) {
+	for _, uuid := range uuids {
+		d.setResetHealthGrace(uuid, duration)
+	}
+}
+
+func (d *iluvatarDevice) clearResetHealthGrace(uuid string) {
+	if uuid == "" {
+		return
+	}
+
+	d.resetHealthGraceMu.Lock()
+	if d.resetHealthGraceUntil != nil {
+		delete(d.resetHealthGraceUntil, uuid)
+	}
+	d.resetHealthGraceMu.Unlock()
+}
+
+func (d *iluvatarDevice) inResetHealthGrace(uuid string) bool {
+	if uuid == "" {
+		return false
+	}
+
+	now := time.Now()
+	d.resetHealthGraceMu.RLock()
+	until, ok := d.resetHealthGraceUntil[uuid]
+	d.resetHealthGraceMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if now.Before(until) {
+		return true
+	}
+
+	d.clearResetHealthGrace(uuid)
+	return false
 }
 
 func (d *iluvatarDevice) updateDeviceinfo() {

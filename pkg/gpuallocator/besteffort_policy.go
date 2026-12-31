@@ -19,6 +19,10 @@ package gpuallocator
 
 import (
 	"fmt"
+	"math/big"
+	"os"
+	"strconv"
+	"time"
 
 	"k8s.io/klog/v2"
 )
@@ -31,9 +35,179 @@ type BestPolicyArgs struct {
 	Size      int
 }
 
+const (
+	defaultBestEffortMaxEstimatedPartitions  int64 = 1000000
+	defaultBestEffortMaxEnumeratedPartitions int64 = 200000
+	defaultBestEffortTimeoutMs               int64 = 1000
+)
+
+var (
+	bestEffortMaxEstimatedPartitions  = loadBestEffortInt64("IX_BESTEFFORT_MAX_ESTIMATED_PARTITIONS", defaultBestEffortMaxEstimatedPartitions)
+	bestEffortMaxEnumeratedPartitions = loadBestEffortInt64("IX_BESTEFFORT_MAX_ENUMERATED_PARTITIONS", defaultBestEffortMaxEnumeratedPartitions)
+	bestEffortSearchTimeout           = loadBestEffortDurationMs("IX_BESTEFFORT_TIMEOUT_MS", defaultBestEffortTimeoutMs)
+)
+
 // NewBestEffortPolicy creates a new BestEffortPolicy.
 func NewBestEffortPolicy() Policy {
 	return &bestEffortPolicy{}
+}
+
+func loadBestEffortInt64(name string, defaultValue int64) int64 {
+	value := os.Getenv(name)
+	if value == "" {
+		return defaultValue
+	}
+
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed <= 0 {
+		klog.Warningf("invalid %s=%q, fallback to default=%d", name, value, defaultValue)
+		return defaultValue
+	}
+
+	return parsed
+}
+
+func loadBestEffortDurationMs(name string, defaultMs int64) time.Duration {
+	return time.Duration(loadBestEffortInt64(name, defaultMs)) * time.Millisecond
+}
+
+func estimatePartitionCount(deviceCount int, size int) *big.Int {
+	if size <= 0 || deviceCount < size {
+		return big.NewInt(0)
+	}
+
+	padded := deviceCount
+	for padded%size != 0 {
+		padded++
+	}
+
+	groupCount := padded / size
+	numerator := factorialBig(padded)
+	sizeFactorial := factorialBig(size)
+
+	denominator := new(big.Int).Exp(sizeFactorial, big.NewInt(int64(groupCount)), nil)
+	denominator.Mul(denominator, factorialBig(groupCount))
+
+	return numerator.Div(numerator, denominator)
+}
+
+func factorialBig(n int) *big.Int {
+	result := big.NewInt(1)
+	for i := 2; i <= n; i++ {
+		result.Mul(result, big.NewInt(int64(i)))
+	}
+	return result
+}
+
+func greedyBestEffortAllocate(available []*Device, required []*Device, size int) []string {
+	if size <= 0 || len(available) < size || len(required) > size {
+		return []string{}
+	}
+
+	selected := []*Device{}
+	for _, req := range required {
+		if req == nil || !gpuSetContains(available, req) {
+			return []string{}
+		}
+		if !gpuSetContains(selected, req) {
+			selected = append(selected, req)
+		}
+	}
+
+	if len(selected) > size {
+		return []string{}
+	}
+
+	remaining := make([]*Device, 0, len(available))
+	for _, dev := range available {
+		if dev == nil || gpuSetContains(selected, dev) {
+			continue
+		}
+		remaining = append(remaining, dev)
+	}
+
+	if len(selected) == 0 && size >= 2 && len(remaining) >= 2 {
+		first, second := bestDevicePair(remaining)
+		if first != nil && second != nil {
+			selected = append(selected, first, second)
+			remaining = removeDevice(remaining, first)
+			remaining = removeDevice(remaining, second)
+		}
+	}
+
+	for len(selected) < size {
+		next := selectBestNextDevice(remaining, selected)
+		if next == nil {
+			return []string{}
+		}
+		selected = append(selected, next)
+		remaining = removeDevice(remaining, next)
+	}
+
+	result := make([]string, 0, size)
+	for _, dev := range selected[:size] {
+		result = append(result, dev.UUID)
+	}
+	return result
+}
+
+func bestDevicePair(devices []*Device) (*Device, *Device) {
+	if len(devices) < 2 {
+		return nil, nil
+	}
+
+	var bestA, bestB *Device
+	bestScore := 0
+	for i := 0; i < len(devices)-1; i++ {
+		for j := i + 1; j < len(devices); j++ {
+			score := calculateGPUPairScore(devices[i], devices[j])
+			if bestA == nil || score > bestScore {
+				bestA = devices[i]
+				bestB = devices[j]
+				bestScore = score
+			}
+		}
+	}
+	return bestA, bestB
+}
+
+func selectBestNextDevice(pool []*Device, selected []*Device) *Device {
+	if len(pool) == 0 {
+		return nil
+	}
+
+	var best *Device
+	bestScore := 0
+
+	for _, candidate := range pool {
+		score := 0
+		if len(selected) == 0 {
+			for _, peer := range pool {
+				score += calculateGPUPairScore(candidate, peer)
+			}
+		} else {
+			for _, chosen := range selected {
+				score += calculateGPUPairScore(candidate, chosen)
+			}
+		}
+
+		if best == nil || score > bestScore {
+			best = candidate
+			bestScore = score
+		}
+	}
+
+	return best
+}
+
+func removeDevice(devices []*Device, target *Device) []*Device {
+	result := make([]*Device, 0, len(devices))
+	for _, dev := range devices {
+		if dev != target {
+			result = append(result, dev)
+		}
+	}
+	return result
 }
 
 // Allocate finds the best set of 'size' GPUs to allocate from a list of
@@ -77,21 +251,47 @@ func (p *bestEffortPolicy) Allocate(arg PolicyArgs) []string {
 		return []string{}
 	}
 
+	estimatedPartitions := estimatePartitionCount(len(available), size)
+	if estimatedPartitions.Cmp(big.NewInt(bestEffortMaxEstimatedPartitions)) > 0 {
+		klog.Warningf("bestEffort fallback to greedy: estimated partitions=%s exceeds threshold=%d (available=%d,size=%d)",
+			estimatedPartitions.String(), bestEffortMaxEstimatedPartitions, len(available), size)
+		return greedyBestEffortAllocate(available, required, size)
+	}
+
+	deadline := time.Now().Add(bestEffortSearchTimeout)
+	evaluated := int64(0)
+	shouldContinue := func() bool {
+		if evaluated >= bestEffortMaxEnumeratedPartitions {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		return true
+	}
+
 	// Find the highest scoring GPU partition with sets of of size 'size'.
 	// Don't consider partitions that don't have at least one set that contains
 	// all of the GPUs 'required' by the allocation.
 	bestPartition := [][]*Device(nil)
 	bestScore := 0
-	iterateGPUPartitions(available, size, func(candidate [][]*Device) {
+	completed := iterateGPUPartitions(available, size, shouldContinue, func(candidate [][]*Device) bool {
+		evaluated++
 		if !gpuPartitionContainsSetWithAll(candidate, required) {
-			return
+			return true
 		}
 		score := calculateGPUPartitionScore(candidate)
 		if score > bestScore || bestPartition == nil {
 			bestPartition = candidate
 			bestScore = score
 		}
+		return true
 	})
+	if !completed {
+		klog.Warningf("bestEffort fallback to greedy: search interrupted (evaluated=%d, max=%d, timeout=%s, available=%d,size=%d)",
+			evaluated, bestEffortMaxEnumeratedPartitions, bestEffortSearchTimeout.String(), len(available), size)
+		return greedyBestEffortAllocate(available, required, size)
+	}
 
 	// Filter the 'bestPartition' to only include sets containing all of the
 	// 'required' devices (which may be nil so all sets will be valid).
@@ -129,21 +329,26 @@ func (p *bestEffortPolicy) Allocate(arg PolicyArgs) []string {
 // Iterate through all possible partitions of the available GPU devices into
 // sets of size 'size'. This function walks recursively through each possible
 // partition and applies a callback function to it.
-func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device)) {
+func iterateGPUPartitions(devices []*Device, size int, shouldContinue func() bool, callback func([][]*Device) bool) bool {
 	if size <= 0 {
-		return
+		return true
 	}
 
 	if size > len(devices) {
-		return
+		return true
 	}
 
 	// Optimize for the case when size == 1.
 	if size == 1 {
 		for _, device := range devices {
-			callback([][]*Device{{device}})
+			if !shouldContinue() {
+				return false
+			}
+			if !callback([][]*Device{{device}}) {
+				return false
+			}
 		}
-		return
+		return true
 	}
 
 	// Otherwise, pad the list of available GPUs on the node such that the list
@@ -157,8 +362,11 @@ func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device
 
 	// We wrap the recursive call to make use of an 'accum' variable to
 	// build out each partition as the recursion progresses.
-	var iterate func(devices []*Device, size int, accum [][]*Device)
-	iterate = func(devices []*Device, size int, accum [][]*Device) {
+	var iterate func(devices []*Device, size int, accum [][]*Device) bool
+	iterate = func(devices []*Device, size int, accum [][]*Device) bool {
+		if !shouldContinue() {
+			return false
+		}
 		// Padding should ensure that his never happens.
 		if size > len(devices) {
 			panic("Internal error in best effort allocation policy")
@@ -166,8 +374,7 @@ func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device
 
 		// Base case once we've reached 'size' number of devices.
 		if size == len(devices) {
-			callback(append(accum, devices))
-			return
+			return callback(append(accum, devices))
 		}
 
 		// For all other sizes and device lengths ...
@@ -186,7 +393,7 @@ func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device
 		// This ensures that the _first_ device index of each set in a
 		// partition is in increaing order, e.g. [[0...], [4...], [7...]] and
 		// never [[0...], [7...], [4...].
-		iterateGPUSets(devices[1:], size-1, func(set []*Device) {
+		return iterateGPUSets(devices[1:], size-1, shouldContinue, func(set []*Device) bool {
 			set = append([]*Device{devices[0]}, set...)
 
 			// Only consider sets that either contain the full padding or no
@@ -195,7 +402,7 @@ func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device
 			// allocating 5 GPUs from a set of 8.
 			p := gpuSetCountPadding(set)
 			if !(p == 0 || p == padding) {
-				return
+				return true
 			}
 
 			remaining := []*Device{}
@@ -205,11 +412,11 @@ func iterateGPUPartitions(devices []*Device, size int, callback func([][]*Device
 				}
 			}
 
-			iterate(remaining, size, append(accum, set))
+			return iterate(remaining, size, append(accum, set))
 		})
 	}
 
-	iterate(devices, size, [][]*Device{})
+	return iterate(devices, size, [][]*Device{})
 }
 
 // Check to see if 'gpuPartition' has at least one set containing all 'gpuSubset' devices and no padding.
@@ -276,13 +483,13 @@ func gpuSetCopyAndAddPadding(gpuSet []*Device, size int) []*Device {
 
 // Iterate through all GPU sets of size 'size', applying a callback function to them.
 // This function is implemented using an iterative solution for efficiency.
-func iterateGPUSets(devices []*Device, size int, callback func([]*Device)) {
+func iterateGPUSets(devices []*Device, size int, shouldContinue func() bool, callback func([]*Device) bool) bool {
 	if size <= 0 {
-		return
+		return true
 	}
 
 	if size > len(devices) {
-		return
+		return true
 	}
 
 	// The logic below is a simple unrolling of the recursive loops:
@@ -304,6 +511,9 @@ func iterateGPUSets(devices []*Device, size int, callback func([]*Device)) {
 	set := make([]*Device, size)
 
 	for {
+		if !shouldContinue() {
+			return false
+		}
 		if indices[level] == len(devices) {
 			if level == 0 {
 				break
@@ -322,9 +532,13 @@ func iterateGPUSets(devices []*Device, size int, callback func([]*Device)) {
 			continue
 		}
 
-		callback(set)
+		candidate := append([]*Device{}, set...)
+		if !callback(candidate) {
+			return false
+		}
 		indices[level]++
 	}
+	return true
 }
 
 // Calculate a "link" score for a pair of GPUs.
@@ -410,8 +624,9 @@ func calculateGPUPairScore(gpu0 *Device, gpu1 *Device) int {
 func calculateGPUSetScore(gpuSet []*Device) int {
 	score := 0
 
-	iterateGPUSets(gpuSet, 2, func(gpus []*Device) {
+	iterateGPUSets(gpuSet, 2, func() bool { return true }, func(gpus []*Device) bool {
 		score += calculateGPUPairScore(gpus[0], gpus[1])
+		return true
 	})
 
 	return score

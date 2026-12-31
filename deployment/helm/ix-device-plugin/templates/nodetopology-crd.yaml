@@ -1,0 +1,3 @@
+{{- if .Values.ixfd.enabled -}}
+{{- .Files.Get "files/crds/topology.iluvatar.com_nodetopologies.yaml" -}}
+{{- end -}}

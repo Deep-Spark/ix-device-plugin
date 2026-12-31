@@ -1,0 +1,15 @@
+{{- if and .Values.devicePlugin.enabled .Values.ixConfig }}
+apiVersion: v1
+kind: ConfigMap
+data:
+  ix-config: |-
+{{- with .Values.resourceName }}
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+{{- with .Values.ixConfig }}
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+
+metadata:
+  name: {{ .Values.cfgName }}
+{{- end }}

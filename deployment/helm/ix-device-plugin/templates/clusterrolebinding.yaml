@@ -1,0 +1,24 @@
+{{- if or .Values.devicePlugin.enabled .Values.ixfd.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ix-device-plugin-cluster-rolebinding
+  labels:
+    {{- include "ix-device-plugin.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ix-device-plugin-cluster-role
+subjects:
+{{- if .Values.devicePlugin.enabled }}
+  - kind: ServiceAccount
+    name: ix-device-plugin-sa
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.ixfd.enabled }}
+  - kind: ServiceAccount
+    name: {{ include "ix-feature-discovery.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}
+

@@ -1,2 +1,6 @@
 build/
 vendor/
+
+# Local Go workspace (do not commit machine paths)
+go.work
+go.work.sum

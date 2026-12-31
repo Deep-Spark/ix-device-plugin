@@ -136,3 +136,17 @@ func GetP2PLink(dev1 ixml.Device, dev2 ixml.Device) P2PLinkType {
 
 	return P2PLinkUnknown
 }
+
+func GetNVLink(dev1 ixml.Device, dev2 ixml.Device) P2PLinkType {
+	count, err := dev1.DeviceGetNvLinkLinkCount(&dev2)
+	if err != nil {
+		return P2PLinkUnknown
+	}
+	if count == 0 {
+		return P2PLinkUnknown
+	}
+	if count > 18 {
+		count = 18
+	}
+	return P2PLinkType(uint32(SingleNVLINKLink) + count - 1)
+}

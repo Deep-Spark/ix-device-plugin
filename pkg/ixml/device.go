@@ -19,23 +19,24 @@ package ixml
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	goixml "gitee.com/deep-spark/go-ixml/pkg/ixml"
+	"k8s.io/klog/v2"
 )
 
 var (
-	HealthSYSHUBError      = fmt.Errorf("SYSHUBError")
-	HealthMCError          = fmt.Errorf("MCError")
-	HealthOverTempError    = fmt.Errorf("OverTempError")
-	HealthOverVoltageError = fmt.Errorf("OverVoltageError")
-	HealthECCError         = fmt.Errorf("ECCError")
-	HealthMemoryError      = fmt.Errorf("MemoryError")
-	HealthPCIEError        = fmt.Errorf("PCIEError")
+	HealthSYSHUBError       = fmt.Errorf("SYSHUBError")
+	HealthMCError           = fmt.Errorf("MCError")
+	HealthOverTempError     = fmt.Errorf("OverTempError")
+	HealthOverVoltageError  = fmt.Errorf("OverVoltageError")
+	HealthDoubleBitECCError = fmt.Errorf("DoubleBitECCError")
+	HealthMemoryError       = fmt.Errorf("MemoryError")
+	HealthPCIEError         = fmt.Errorf("PCIEError")
 )
 
 func deviceInit() error {
@@ -74,19 +75,28 @@ func getDriverVersion() (string, error) {
 }
 
 func getCudaVersion() (string, error) {
+	major, minor, err := getCudaRuntimeVersion()
+	if err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("%d.%d", major, minor), nil
+}
+
+func getCudaRuntimeVersion() (uint, uint, error) {
 	cudaversion, ret := goixml.SystemGetCudaDriverVersion()
 	if ret != goixml.SUCCESS {
-		return "", fmt.Errorf("Failed to get the current CUDA version.")
+		return 0, 0, fmt.Errorf("Failed to get the current CUDA version.")
 	}
 
 	version, err := strconv.Atoi(cudaversion)
 	if err != nil {
-		return "", fmt.Errorf("Failed to get the current CUDA version.")
+		return 0, 0, fmt.Errorf("Failed to get the current CUDA version.")
 	}
 	major := uint(version / 1000)
 	minor := uint(version % 1000 / 10)
 
-	return fmt.Sprintf("%d", major) + "." + fmt.Sprintf("%d", minor), nil
+	return major, minor, nil
 }
 
 func getIxmlVersion() (string, error) {
@@ -167,6 +177,15 @@ func (d *device) DeviceGetUUID() (string, error) {
 	return uuid, nil
 }
 
+func (d *device) DeviceGetSerial() (string, error) {
+	serialNumber, ret := d.GetSerial()
+	if ret != goixml.SUCCESS {
+		return "", fmt.Errorf("Failed to get device serial number of gpu")
+	}
+
+	return serialNumber, nil
+}
+
 func (d *device) DeviceGetIndex() (uint, error) {
 	index, ret := d.GetIndex()
 	if ret != goixml.SUCCESS {
@@ -195,20 +214,16 @@ func (d *device) DeviceGetFanSpeed() (uint, error) {
 }
 
 func (d *device) DeviceGetMemoryInfo() (MemoryInfo, error) {
+	// GetMemoryInfo returns MiB.
 	mem, ret := d.GetMemoryInfo()
 	if ret != goixml.SUCCESS {
 		return MemoryInfo{}, fmt.Errorf("Failed to get memory information of gpu")
 	}
 
-	totalMem := uint64(mem.Total)
-	usedMem := uint64(mem.Used)
-	freeMem := uint64(mem.Free)
-
-	// convert 'Byte' to 'MiB'
 	return MemoryInfo{
-		Total: totalMem / 1024 / 1024,
-		Used:  usedMem / 1024 / 1024,
-		Free:  freeMem / 1024 / 1024,
+		Total: uint64(mem.Total),
+		Used:  uint64(mem.Used),
+		Free:  uint64(mem.Free),
 	}, nil
 }
 
@@ -227,13 +242,8 @@ func (d *device) DeviceGetPciInfo() (PciInfo, error) {
 		return PciInfo{}, fmt.Errorf("Failed to get pci information of gpu")
 	}
 
-	bytesBuffer := bytes.NewBuffer([]byte{})
-	binary.Write(bytesBuffer, binary.BigEndian, &pci.BusIdLegacy)
-	busidlegacy := bytesBuffer.String()
-
-	bytesBuffer = bytes.NewBuffer([]byte{})
-	binary.Write(bytesBuffer, binary.BigEndian, &pci.BusId)
-	busid := bytesBuffer.String()
+	busidlegacy := cStringFromInt8Array(pci.BusIdLegacy[:])
+	busid := cStringFromInt8Array(pci.BusId[:])
 
 	return PciInfo{
 		Bus:            uint(pci.Bus),
@@ -244,6 +254,17 @@ func (d *device) DeviceGetPciInfo() (PciInfo, error) {
 		PciDeviceId:    uint(pci.PciDeviceId),
 		PciSubSystemId: uint(pci.PciSubSystemId),
 	}, nil
+}
+
+func cStringFromInt8Array(raw []int8) string {
+	buf := make([]byte, 0, len(raw))
+	for _, c := range raw {
+		if c == 0 {
+			break
+		}
+		buf = append(buf, byte(c))
+	}
+	return string(buf)
 }
 
 func (d *device) DeviceGetPowerUsage() (uint, error) {
@@ -291,7 +312,7 @@ func (d *device) DeviceGetUtilization() (Utilization, error) {
 	}, nil
 }
 
-func CheckDeviceError(health Health) []error {
+func CheckDeviceError(health Health, dev Device) []error {
 	errs := []error{}
 	if (health & Health(goixml.HealthSYSHUBError)) > 0 {
 		errs = append(errs, HealthSYSHUBError)
@@ -306,7 +327,16 @@ func CheckDeviceError(health Health) []error {
 		errs = append(errs, HealthOverVoltageError)
 	}
 	if (health & Health(goixml.HealthECCError)) > 0 {
-		errs = append(errs, HealthECCError)
+		single, double, err := dev.DeviceGetEccErros()
+		if err != nil {
+			klog.Warningf("Failed to get ECC errors: health=0x%x err=%v", health, err)
+			errs = append(errs, err)
+		} else if double > 0 {
+			klog.Warningf("double-bit ECC: health=0x%x single=%d double=%d", health, single, double)
+			errs = append(errs, HealthDoubleBitECCError)
+		} else if single > 0 {
+			klog.Warningf("single-bit ECC, keep Healthy: health=0x%x single=%d", health, single)
+		}
 	}
 	if (health & Health(goixml.HealthMemoryError)) > 0 {
 		errs = append(errs, HealthMemoryError)
@@ -327,15 +357,77 @@ func (d *device) DeviceGetHealth() (Health, error) {
 	return Health(health), nil
 }
 
+// ixmlDeviceGetGpuBusyStatus was removed from go-ixml.
+// func (d *device) DeviceGetGpuBusyStatus() (uint32, error) {
+// 	busy, ret := goixml.DeviceGetGpuBusyStatus(d.Device)
+// 	if ret != goixml.SUCCESS {
+// 		return 0, fmt.Errorf("Failed to get GPU busy status")
+// 	}
+// 	return busy, nil
+// }
+
+// ixmlDeviceFastClearDevice was removed from go-ixml.
+// func (d *device) DeviceFastClearDevice(uuid string) error {
+// 	klog.Infof("DeviceFastClearDevice %s start", uuid)
+// 	defer klog.Infof("DeviceFastClearDevice %s end", uuid)
+// 	ret := goixml.DeviceFastClearDevice(d.Device)
+// 	if ret != goixml.SUCCESS {
+// 		return fmt.Errorf("Failed to fast clear GPU device")
+// 	}
+// 	return nil
+// }
+
+func (d *device) DeviceGetEccErros() (uint32, uint32, error) {
+	single, double, ret := d.GetEccErros()
+	if ret != goixml.SUCCESS {
+		return 0, 0, fmt.Errorf("Failed to get ECC errors of GPU: %v", ret)
+	}
+	return single, double, nil
+}
+
+func (d *device) DeviceGetComputeAllProcesses() ([]goixml.Info, error) {
+	processInfos, ret := d.GetComputeAllProcesses()
+	if ret != goixml.SUCCESS {
+		return nil, fmt.Errorf("Failed to get compute process info")
+	}
+	return processInfos, nil
+}
+
+func (d *device) DeviceReset(uuid string) error {
+	start := time.Now()
+	klog.Infof("DeviceReset %s start", uuid)
+	defer func() {
+		klog.Infof("DeviceReset %s end cost %v", uuid, time.Since(start))
+	}()
+	ret := goixml.DeviceReset(d.Device)
+	if ret != goixml.SUCCESS {
+		return fmt.Errorf("Failed to reset GPU device")
+	}
+	return nil
+}
+
+func (d *device) DeviceSetResetStatus(status uint32) error {
+	ret := goixml.DeviceSetResetStatus(d.Device, status)
+	if ret == goixml.SUCCESS {
+		return nil
+	}
+	return fmt.Errorf("Failed to set reset status of gpu device: status=%d ret=%v", status, ret)
+}
+
 func (d *device) DeviceGetNumaNode() (bool, int, error) {
 	info, err := d.DeviceGetPciInfo()
 	if err != nil {
 		return false, 0, fmt.Errorf("error getting PCI Bus Info of device: %v", err)
 	}
 
-	busID := strings.ToLower(info.BusIdLegacy)
-	b, err := os.ReadFile(fmt.Sprintf("/sys/bus/pci/devices/%s/numa_node", busID))
+	busID := strings.ToLower(strings.TrimRight(info.BusIdLegacy, "\x00"))
+	if busID == "" {
+		busID = strings.ToLower(strings.TrimRight(info.BusId, "\x00"))
+	}
+	numaPath := fmt.Sprintf("/sys/bus/pci/devices/%s/numa_node", busID)
+	b, err := os.ReadFile(numaPath)
 	if err != nil {
+		klog.Warningf("failed to read numa node from %q (busID=%q): %v", numaPath, busID, err)
 		return false, 0, nil
 	}
 
@@ -363,6 +455,34 @@ func (d *device) DeviceGetTopology(device2 *Device) (goixml.GpuTopologyLevel, er
 	} else {
 		return pathinfo, nil
 	}
+}
+
+func (d *device) DeviceGetP2PStatus(device2 *Device, p2pIndex goixml.GpuP2PCapsIndex) (goixml.GpuP2PStatus, error) {
+	dev2, ok := (*device2).(*device)
+	if ok != true {
+		return goixml.GpuP2PStatus(0), fmt.Errorf("unkown p2p status")
+	}
+
+	status, ret := d.GetP2PStatus(dev2.Device, p2pIndex)
+	if ret != goixml.SUCCESS {
+		return goixml.GpuP2PStatus(0), fmt.Errorf("unkown p2p status %v", ret)
+	}
+
+	return status, nil
+}
+
+func (d *device) DeviceGetNvLinkLinkCount(device2 *Device) (uint32, error) {
+	dev2, ok := (*device2).(*device)
+	if ok != true {
+		return 0, fmt.Errorf("unkown nvlink count")
+	}
+
+	count, ret := d.GetIxLinkCount(dev2.Device)
+	if ret != goixml.SUCCESS {
+		return 0, fmt.Errorf("unkown nvlink count %v", ret)
+	}
+
+	return count, nil
 }
 
 func (d *device) DeviceGetBoardPosition() (bool, int) {

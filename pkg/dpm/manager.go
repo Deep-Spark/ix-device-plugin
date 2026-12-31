@@ -22,6 +22,7 @@ import (
 	"os"
 	"syscall"
 
+	"gitee.com/deep-spark/ix-device-plugin/pkg/cdi"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/config"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/ixml"
 	"github.com/fsnotify/fsnotify"
@@ -108,6 +109,20 @@ func (m *Manager) Run(c *cli.Context, flags []cli.Flag) error {
 	m.sigs = newOSWatcher(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	defer close(m.sigs)
 
+	strategies, err := config.NewDeviceListStrategies(cfg.Flags.Plugin.DeviceListStrategy)
+	if err != nil {
+		return fmt.Errorf("invalid device list strategy: %v", err)
+	}
+	klog.Infof("Device list strategy: %v", []string(cfg.Flags.Plugin.DeviceListStrategy))
+
+	cdiHandler, err := cdi.New(cfg, strategies)
+	if err != nil {
+		return fmt.Errorf("unable to create cdi handler: %v", err)
+	}
+	if err := cdiHandler.CreateSpecFile(); err != nil {
+		return fmt.Errorf("unable to create cdi spec file: %v", err)
+	}
+
 	//ix device udev watchr
 	klog.Info("Starting IX device watcher.")
 	ctx := context.Background()
@@ -127,7 +142,7 @@ func (m *Manager) Run(c *cli.Context, flags []cli.Flag) error {
 		return fmt.Errorf("Failed to create udev watcher: %v", err)
 	}
 
-	server := newServer(cfg)
+	server := newServer(cfg, strategies, cdiHandler)
 Restart:
 	err = server.start()
 	if err != nil {

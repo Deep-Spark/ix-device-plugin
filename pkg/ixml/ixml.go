@@ -17,7 +17,13 @@ limitations under the License.
 
 package ixml
 
-import goixml "gitee.com/deep-spark/go-ixml/pkg/ixml"
+import (
+	"sync/atomic"
+
+	goixml "gitee.com/deep-spark/go-ixml/pkg/ixml"
+)
+
+var ixmlInitialized atomic.Bool
 
 // MemoryInfo contains information of a gpu device.
 type MemoryInfo struct {
@@ -68,6 +74,9 @@ type Device interface {
 	// DeviceGetUUID returns the uuid of the gpu.
 	DeviceGetUUID() (string, error)
 
+	// DeviceGetSerial returns the serial number of the gpu.
+	DeviceGetSerial() (string, error)
+
 	// DeviceGetIndex returns the index of the gpu.
 	DeviceGetIndex() (uint, error)
 
@@ -98,22 +107,70 @@ type Device interface {
 	//DeviceGetHealth return the health status of the GPU
 	DeviceGetHealth() (Health, error)
 
+	// DeviceGetEccErros returns single-bit and double-bit ECC totals.
+	DeviceGetEccErros() (uint32, uint32, error)
+
+	// ixmlDeviceGetGpuBusyStatus was removed from go-ixml.
+	// DeviceGetGpuBusyStatus returns GPU busy status.
+	// DeviceGetGpuBusyStatus() (uint32, error)
+
+	// ixmlDeviceFastClearDevice was removed from go-ixml.
+	// DeviceFastClearDevice clears device context quickly.
+	// DeviceFastClearDevice(uuid string) error
+
+	// DeviceGetComputeAllProcesses returns the all process info of the device.
+	DeviceGetComputeAllProcesses() ([]goixml.Info, error)
+
+	// DeviceReset resets the device.
+	DeviceReset(uuid string) error
+
+	// DeviceSetResetStatus sets reset status for the device.
+	DeviceSetResetStatus(status uint32) error
+
 	//DeviceGetNumaNode return the numa node of the specific GPU
 	DeviceGetNumaNode() (bool, int, error)
 
+	// DeviceGetTopology returns the topology level between two devices.
 	DeviceGetTopology(device2 *Device) (goixml.GpuTopologyLevel, error)
 
+	// DeviceGetP2PStatus returns the p2p status between two devices.
+	DeviceGetP2PStatus(device2 *Device, p2pIndex goixml.GpuP2PCapsIndex) (goixml.GpuP2PStatus, error)
+
+	// DeviceGetNvLinkLinkCount returns active NVLink number between two devices.
+	DeviceGetNvLinkLinkCount(device2 *Device) (uint32, error)
+
+	// DeviceGetBoardPosition returns the board position of the device.
 	DeviceGetBoardPosition() (bool, int)
 }
 
 // Init
 func Init() error {
-	return deviceInit()
+	if ixmlInitialized.Load() {
+		return nil
+	}
+	if err := deviceInit(); err != nil {
+		ixmlInitialized.Store(false)
+		return err
+	}
+
+	ixmlInitialized.Store(true)
+	return nil
 }
 
 // Shutdown
 func Shutdown() error {
-	return deviceShutdown()
+	// Mark unavailable first so callers can silence transient errors
+	// during the reset window between Shutdown and Init.
+	ixmlInitialized.Store(false)
+	if err := deviceShutdown(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func IsInitialized() bool {
+	return ixmlInitialized.Load()
 }
 
 // GetDeviceCount get the number of gpu.
@@ -129,6 +186,11 @@ func GetDriverVersion() (string, error) {
 // GetCudaVersion get which CUDA version is used.
 func GetCudaVersion() (string, error) {
 	return getCudaVersion()
+}
+
+// GetCudaRuntimeVersion gets CUDA runtime major/minor version.
+func GetCudaRuntimeVersion() (uint, uint, error) {
+	return getCudaRuntimeVersion()
 }
 
 func GetIxmlVersion() (string, error) {
@@ -153,4 +215,23 @@ func NewDeviceByUUID(uuid string) (Device, error) {
 	}
 
 	return dev, nil
+}
+
+// TODO use /proc/pid/status to check if pid is ix-device-plugin or ixexporter
+func CanReset(processInfos []goixml.Info) bool {
+	for _, processInfo := range processInfos {
+		if processInfo.UsedGpuMemory > 0 {
+			return false
+		}
+	}
+	processNumRemain := 0
+	for _, processInfo := range processInfos {
+		if processInfo.Pid > 0 {
+			processNumRemain++
+		}
+	}
+	if processNumRemain <= 1 {
+		return true
+	}
+	return false
 }
