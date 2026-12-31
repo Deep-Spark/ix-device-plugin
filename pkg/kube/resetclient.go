@@ -1,342 +1,236 @@
+/*
+Copyright (c) 2024, Shanghai Iluvatar CoreX Semiconductor Co., Ltd.
+All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
 package kube
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
-	"gitee.com/deep-spark/ix-device-plugin/pkg/ixml"
-	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/informers"
-	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/yaml"
 )
 
-type GpuResetInfo struct {
-	NodeName string          `json:"nodename"             yaml:"nodename"`
-	Reset    bool            `json:"reset"                yaml:"reset"`
-	Occupy   map[string]bool `json:"occupy"                yaml:"occupy"`
+const (
+	resetConfigDataKey = "gpuReset"
+	resetPollInterval  = 200 * time.Millisecond
+	resetWaitTimeout   = 60 * time.Second
+)
+
+// GPUResetInfo is the shared reset state stored in a per-node ConfigMap.
+// Occupy is true while a component is still using the GPU.
+type GPUResetInfo struct {
+	NodeName string          `json:"nodename" yaml:"nodename"`
+	Reset    bool            `json:"reset" yaml:"reset"`
+	Occupy   map[string]bool `json:"occupy" yaml:"occupy"`
 }
 
+// ResetClient coordinates GPU reset with other node components.
 type ResetClient struct {
-	client      *KubeClient
-	resetInfo   *GpuResetInfo
-	cmLabel     string
-	cmName      string
-	cmNamespace string
-	// only one allocated pod can start to reset gpu
-	resetLock sync.Mutex
-	// rwlock for ResetClient.resetInfo.Occupy
-	resetInfoLock sync.RWMutex
+	client    *KubeClient
+	name      string
+	namespace string
+	mu        sync.Mutex
 }
 
-func NewResetClient() *ResetClient {
-	ki, err := NewKubeClient()
+func NewResetClient() (*ResetClient, error) {
+	client, err := NewKubeClient()
 	if err != nil {
-		klog.Errorf("Failed to create kube client: %v", err)
-		os.Exit(1)
+		return nil, err
 	}
-
-	nodeName := os.Getenv("NODE_NAME")
 	return &ResetClient{
-		client:      ki,
-		cmName:      ResetConfigName + nodeName,
-		cmLabel:     "gpuReset",
-		cmNamespace: ki.Namespace,
-		resetInfo: &GpuResetInfo{
-			NodeName: nodeName,
+		client:    client,
+		name:      ResetConfigName + client.NodeName,
+		namespace: client.Namespace,
+	}, nil
+}
+
+// Initialize registers the device plugin as occupied without wiping other
+// participants' Occupy entries (e.g. ix-exporter).
+func (c *ResetClient) Initialize(ctx context.Context) error {
+	configMaps := c.client.Client.CoreV1().ConfigMaps(c.namespace)
+	_, err := configMaps.Get(ctx, c.name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		info := GPUResetInfo{
+			NodeName: c.client.NodeName,
 			Reset:    false,
 			Occupy: map[string]bool{
 				DevicePluginName: true,
 			},
-		},
-	}
-}
-
-func (rc *ResetClient) syncWriteOccupy(k string, v bool) {
-	rc.resetInfoLock.Lock()
-	defer rc.resetInfoLock.Unlock()
-	rc.resetInfo.Occupy[k] = v
-}
-
-func (rc *ResetClient) syncReadResetInfo() GpuResetInfo {
-	rc.resetInfoLock.RLock()
-	defer rc.resetInfoLock.RUnlock()
-
-	snap := GpuResetInfo{
-		NodeName: rc.resetInfo.NodeName,
-		Reset:    rc.resetInfo.Reset,
-		Occupy:   make(map[string]bool, len(rc.resetInfo.Occupy)),
-	}
-	for k, v := range rc.resetInfo.Occupy {
-		snap.Occupy[k] = v
-	}
-	return snap
-}
-
-func (rc *ResetClient) InitCmInformer() {
-	informerFactory := informers.NewSharedInformerFactory(rc.client.Client, 0)
-	cmInformer := informerFactory.Core().V1().ConfigMaps().Informer()
-	cmInformer.AddEventHandler(cache.FilteringResourceEventHandler{
-		FilterFunc: rc.informerConfigmapFilter,
-		Handler: cache.ResourceEventHandlerFuncs{
-			AddFunc: func(obj interface{}) {
-				klog.Infof("add reset configmap: %v", obj)
-			},
-			UpdateFunc: func(oldObj, newObj interface{}) {
-				rc.updateResetInfo(newObj)
-			},
-			DeleteFunc: func(obj interface{}) {
-				klog.Infof("delete reset configmap: %v", obj)
-			},
-		},
-	})
-	informerFactory.Start(wait.NeverStop)
-	informerFactory.WaitForCacheSync(wait.NeverStop)
-
-	rc.CreateResetInfo()
-}
-
-func (rc *ResetClient) CreateResetInfo() {
-	var resetInfoData []byte
-	var err error
-	if resetInfoData, err = yaml.Marshal(rc.syncReadResetInfo()); err != nil {
-		klog.Errorf("Failed to marshal resetInfo: %v", err)
-		return
-	}
-
-	resetInfoCM := &v1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rc.cmName,
-			Namespace: rc.cmNamespace,
-		},
-	}
-
-	resetInfoCM.Data = map[string]string{
-		rc.cmLabel: string(resetInfoData),
-	}
-
-	klog.Infof("write gpu reset info %v into cm: %s/%s.", rc.resetInfo, rc.cmName, rc.cmNamespace)
-
-	err = wait.PollImmediate(UpdateInternalTime*time.Second, UpdateTimeoutTime*time.Second, func() (bool, error) {
-		if err := rc.client.createOrUpdateDeviceCM(resetInfoCM); err != nil {
-			return false, err
 		}
-		return true, nil
-	})
-	if err != nil {
-		klog.Errorf("Failed to create resetInfo configmap: %v", err)
-	}
-}
-
-func (rc *ResetClient) updateResetCm(resetInfoData []byte) error {
-	ctx := context.Background()
-	key := rc.cmLabel
-	val := string(resetInfoData)
-
-	backoff := PatchWaitTime * time.Millisecond
-	for i := 0; i < RetryUpdateCount; i++ {
-		cur, err := rc.client.Client.CoreV1().ConfigMaps(rc.cmNamespace).
-			Get(ctx, rc.cmName, metav1.GetOptions{})
-		if err != nil {
-			if errors.IsNotFound(err) {
-				klog.Errorf("ConfigMap %s not found", rc.cmName)
-				return err
-			}
-			klog.Warningf("get configmap failed: %v", err)
-			time.Sleep(backoff)
-			continue
+		data, marshalErr := yaml.Marshal(info)
+		if marshalErr != nil {
+			return fmt.Errorf("marshal initial GPU reset state: %w", marshalErr)
 		}
-
-		patchObj := map[string]any{
-			"metadata": map[string]any{"resourceVersion": cur.ResourceVersion},
-			"data":     map[string]string{key: val},
-		}
-		b, _ := json.Marshal(patchObj)
-
-		_, err = rc.client.Client.CoreV1().ConfigMaps(rc.cmNamespace).
-			Patch(ctx, rc.cmName, types.StrategicMergePatchType, b, metav1.PatchOptions{})
+		_, err = configMaps.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: c.name, Namespace: c.namespace},
+			Data:       map[string]string{resetConfigDataKey: string(data)},
+		}, metav1.CreateOptions{})
 		if err == nil {
-			klog.Infof("patch configmap %s success", rc.cmName)
+			klog.Infof("Created GPU reset ConfigMap %s/%s", c.namespace, c.name)
 			return nil
 		}
-		if errors.IsConflict(err) {
-			// retry with exponential backoff
-			klog.Infof("patch conflict on %s, retrying...", rc.cmName)
-			time.Sleep(backoff)
-			if backoff < time.Second {
-				backoff *= 2
-			}
-			continue
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create reset ConfigMap %s/%s: %w", c.namespace, c.name, err)
 		}
-		if errors.IsNotFound(err) {
-			klog.Errorf("ConfigMap %s not found", rc.cmName)
-			return err
-		}
-		klog.Warningf("patch configmap failed: %v, try again", err)
-		time.Sleep(backoff)
-	}
-	return fmt.Errorf("patch configmap %s exceeded retries", rc.cmName)
-}
-
-func (rc *ResetClient) updateResetInfo(obj interface{}) {
-
-	cm, ok := obj.(*v1.ConfigMap)
-	if !ok {
-		klog.Errorf("Failed to get configmap from informer")
-		return
+		// Concurrent create won; fall through and merge.
+	} else if err != nil {
+		return fmt.Errorf("get reset ConfigMap %s/%s: %w", c.namespace, c.name, err)
 	}
 
-	resetinfo := &GpuResetInfo{}
-
-	if err := yaml.Unmarshal([]byte(cm.Data[rc.cmLabel]), resetinfo); err != nil {
-		klog.Errorf("Failed to unmarshal resetInfo: %v", err)
-		return
+	// Merge: clear in-progress reset flag and upsert our occupy key only.
+	if err := c.updateState(ctx, func(info *GPUResetInfo) {
+		info.Reset = false
+		info.Occupy[DevicePluginName] = true
+	}); err != nil {
+		return fmt.Errorf("initialize reset ConfigMap %s/%s: %w", c.namespace, c.name, err)
 	}
-
-	for k, v := range resetinfo.Occupy {
-		if k == DevicePluginName {
-			continue
-		}
-		rc.syncWriteOccupy(k, v)
-	}
-
-	klog.Info("Updating resetInfo from configmap: ", resetinfo)
-	klog.Info("Updated resetInfo: ", rc.resetInfo)
-}
-
-func (rc *ResetClient) informerConfigmapFilter(obj interface{}) bool {
-	cm, ok := obj.(*v1.ConfigMap)
-	if !ok {
-		klog.Errorf("Failed to get configmap from informer")
-		return false
-	}
-	return rc.checkConfigMapIsResetConfig(cm)
-}
-
-func (rc *ResetClient) checkConfigMapIsResetConfig(cm *v1.ConfigMap) bool {
-	return cm.Namespace == rc.cmNamespace && cm.Name == rc.cmName
-}
-
-func (rc *ResetClient) prepareForReset() error {
-	klog.Info("prepareForReset")
-	var resetInfoData []byte
-	var err error
-
-	rc.resetInfo.Reset = true
-	rc.syncWriteOccupy(DevicePluginName, false)
-
-	if resetInfoData, err = yaml.Marshal(rc.syncReadResetInfo()); err != nil {
-		klog.Errorf("Failed to marshal resetInfo: %v", err)
-		return err
-	}
-
-	return rc.updateResetCm(resetInfoData)
-}
-
-func (rc *ResetClient) doneForReset() error {
-	var resetInfoData []byte
-	var err error
-
-	rc.resetInfo.Reset = false
-	rc.syncWriteOccupy(DevicePluginName, true)
-
-	if resetInfoData, err = yaml.Marshal(rc.syncReadResetInfo()); err != nil {
-		klog.Errorf("Failed to marshal resetInfo: %v", err)
-		return err
-	}
-
-	rc.updateResetCm(resetInfoData)
-
-	for {
-		isRecover := true
-		stillDown := []string{}
-		for k, v := range rc.syncReadResetInfo().Occupy {
-			if !v {
-				isRecover = false
-				stillDown = append(stillDown, k)
-			}
-		}
-
-		if !isRecover {
-			klog.Info("waiting for other to recover...")
-			klog.Infof("Still down: %v", stillDown)
-		} else {
-			break
-		}
-		time.Sleep(1 * time.Second)
-	}
-
-	klog.Info("doneForReset")
+	klog.Infof("Initialized GPU reset ConfigMap %s/%s (merged occupy)", c.namespace, c.name)
 	return nil
 }
 
-func (rc *ResetClient) ResetGpus(uuids []string) error {
-	rc.resetLock.Lock()
-	klog.Info("reset gpu locking")
-	defer func() {
-		rc.resetLock.Unlock()
-		klog.Info("reset gpu unlocking")
-	}()
+// Coordinate marks the reset request, waits for every participant to release
+// the GPU, runs resetFn, then publishes completion and waits for recovery.
+func (c *ResetClient) Coordinate(ctx context.Context, resetFn func() error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	klog.Info("Start Reset Process")
-	klog.Info("Shutdown of IXML for reset gpu returned:", ixml.Shutdown())
-
-	err := rc.prepareForReset()
-	if err != nil {
-		return err
+	if err := c.updateState(ctx, func(info *GPUResetInfo) {
+		info.Reset = true
+		info.Occupy[DevicePluginName] = false
+	}); err != nil {
+		return fmt.Errorf("publish GPU reset request: %w", err)
 	}
+
+	if err := c.waitForOccupancy(ctx, false); err != nil {
+		_ = c.publishIdle(context.Background())
+		return fmt.Errorf("wait for reset participants to release GPU: %w", err)
+	}
+
+	resetErr := resetFn()
+	publishErr := c.publishIdle(ctx)
+	if publishErr != nil {
+		if resetErr != nil {
+			return fmt.Errorf("reset failed: %v; publish reset completion: %w", resetErr, publishErr)
+		}
+		return fmt.Errorf("publish GPU reset completion: %w", publishErr)
+	}
+
+	recoveryErr := c.waitForOccupancy(ctx, true)
+	if resetErr != nil {
+		if recoveryErr != nil {
+			return fmt.Errorf("reset failed: %v; wait for participant recovery: %w", resetErr, recoveryErr)
+		}
+		return resetErr
+	}
+	if recoveryErr != nil {
+		return fmt.Errorf("wait for reset participants to recover: %w", recoveryErr)
+	}
+	return nil
+}
+
+func (c *ResetClient) publishIdle(ctx context.Context) error {
+	return c.updateState(ctx, func(info *GPUResetInfo) {
+		info.Reset = false
+		info.Occupy[DevicePluginName] = true
+	})
+}
+
+func (c *ResetClient) updateState(ctx context.Context, mutate func(*GPUResetInfo)) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		configMaps := c.client.Client.CoreV1().ConfigMaps(c.namespace)
+		cm, err := configMaps.Get(ctx, c.name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		info, err := decodeGPUResetInfo(cm, c.client.NodeName)
+		if err != nil {
+			return err
+		}
+		mutate(info)
+		data, err := yaml.Marshal(info)
+		if err != nil {
+			return err
+		}
+		if cm.Data == nil {
+			cm.Data = make(map[string]string)
+		}
+		cm.Data[resetConfigDataKey] = string(data)
+		_, err = configMaps.Update(ctx, cm, metav1.UpdateOptions{})
+		return err
+	})
+}
+
+func (c *ResetClient) waitForOccupancy(ctx context.Context, expected bool) error {
+	waitCtx, cancel := context.WithTimeout(ctx, resetWaitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(resetPollInterval)
+	defer ticker.Stop()
 
 	for {
-		isCompleted := true
-		stillOccupy := []string{}
-
-		for k, v := range rc.syncReadResetInfo().Occupy {
-			if v {
-				isCompleted = false
-				stillOccupy = append(stillOccupy, k)
+		cm, err := c.client.Client.CoreV1().ConfigMaps(c.namespace).
+			Get(waitCtx, c.name, metav1.GetOptions{})
+		if err == nil {
+			info, decodeErr := decodeGPUResetInfo(cm, c.client.NodeName)
+			if decodeErr != nil {
+				return decodeErr
 			}
+			pending := make([]string, 0)
+			for component, occupied := range info.Occupy {
+				if occupied != expected {
+					pending = append(pending, component)
+				}
+			}
+			if len(pending) == 0 {
+				return nil
+			}
+			klog.V(4).Infof("Waiting for GPU reset participants (expected occupy=%v): %v", expected, pending)
+		} else if !apierrors.IsNotFound(err) {
+			klog.Warningf("Failed to read GPU reset ConfigMap while waiting: %v", err)
 		}
 
-		if isCompleted {
-			break
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-ticker.C:
 		}
-		klog.Infof("Waiting for other plugins to complete reset gpu...")
-		klog.Infof("Still occupy reset gpu by %v", stillOccupy)
-		time.Sleep(5 * time.Second)
 	}
+}
 
-	cmd := exec.Command("/usr/local/corex/bin/ixsmi", "-r", "-i", strings.Join(uuids, ","))
-
-	output, cmdErr := cmd.Output()
-	if cmdErr != nil {
-		klog.Errorf("Failed to reset gpu: %v", cmdErr)
+func decodeGPUResetInfo(cm *corev1.ConfigMap, nodeName string) (*GPUResetInfo, error) {
+	raw, ok := cm.Data[resetConfigDataKey]
+	if !ok {
+		return nil, fmt.Errorf("key %q is missing from ConfigMap %s/%s", resetConfigDataKey, cm.Namespace, cm.Name)
 	}
-	klog.Infof("reset gpu output: %s", output)
-
-	err = rc.doneForReset()
-	if err != nil {
-		return err
+	info := &GPUResetInfo{}
+	if err := yaml.Unmarshal([]byte(raw), info); err != nil {
+		return nil, fmt.Errorf("decode GPU reset state: %w", err)
 	}
-
-	klog.Info("Loading IXML")
-	err = ixml.Init()
-	if err != nil {
-		klog.Errorf("Failed to initialize IXML: %v", err)
-		return fmt.Errorf("%v", err)
-	} else {
-		klog.Info("IXML load success")
+	if info.NodeName != "" && info.NodeName != nodeName {
+		return nil, fmt.Errorf("reset ConfigMap node %q does not match local node %q", info.NodeName, nodeName)
 	}
-
-	return cmdErr
+	info.NodeName = nodeName
+	if info.Occupy == nil {
+		info.Occupy = make(map[string]bool)
+	}
+	return info, nil
 }

@@ -19,16 +19,25 @@ package dpm
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"gitee.com/deep-spark/ix-device-plugin/pkg/cdi"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/config"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/gpuallocator"
+	"gitee.com/deep-spark/ix-device-plugin/pkg/kube"
+	"github.com/google/uuid"
 	"golang.org/x/net/context"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	pluginapi "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
+	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 )
 
 // resourceName is the name to identify iluvatar device plugin
@@ -41,6 +50,14 @@ type iluvatarDevicePlugin struct {
 	name string
 
 	stopList chan struct{}
+
+	resetAllocateMu sync.Mutex
+
+	deviceListStrategies config.DeviceListStrategies
+	deviceIDStrategy     string
+	cdiHandler           cdi.Interface
+	cdiAnnotationPrefix  string
+	passDeviceSpecs      bool
 }
 
 // GetDevicePluginOptions returns the values of the optional settings for this plugin
@@ -94,8 +111,13 @@ func (p *iluvatarDevicePlugin) ListAndWatch(e *pluginapi.Empty, s pluginapi.Devi
 func (p *iluvatarDevicePlugin) GetPreferredAllocation(ctx context.Context, r *pluginapi.PreferredAllocationRequest) (*pluginapi.PreferredAllocationResponse, error) {
 	klog.Info("Start to GetPreferred Allocation.")
 	response := &pluginapi.PreferredAllocationResponse{}
+	claimed := map[types.UID]struct{}{}
 
 	for _, req := range r.ContainerRequests {
+		if ids, ok := p.claimVolcanoPreferred(req.AvailableDeviceIDs, req.MustIncludeDeviceIDs, int(req.AllocationSize), claimed); ok {
+			response.ContainerResponses = append(response.ContainerResponses, &pluginapi.ContainerPreferredAllocationResponse{DeviceIDs: ids})
+			continue
+		}
 		IDs, err := p.alignedAlloc(req.AvailableDeviceIDs, req.MustIncludeDeviceIDs, int(req.AllocationSize))
 		if err != nil {
 			klog.Infof("can't use prefered functionality:%v\n", err)
@@ -105,6 +127,40 @@ func (p *iluvatarDevicePlugin) GetPreferredAllocation(ctx context.Context, r *pl
 		response.ContainerResponses = append(response.ContainerResponses, resp)
 	}
 	return response, nil
+}
+
+// claimVolcanoPreferred returns the scheduler's DevVolcano IDs when they can be
+// locked by kubelet. Replica mode stays on ReplicaPolicy. When no right-size
+// annotation is visible yet, it waits the same number of attempts as GetMatchedPod.
+func (p *iluvatarDevicePlugin) claimVolcanoPreferred(available, mustInclude []string, size int, claimed map[types.UID]struct{}) ([]string, bool) {
+	if p.kubeclient == nil || p.devSet == nil || p.devSet.Replicas > 0 {
+		return nil, false
+	}
+
+	for attempt := 0; attempt < kube.GetPodFromInformerTime; attempt++ {
+		pods := p.kubeclient.GetActivePodListCache()
+		ids, pod, ok := kube.VolcanoPreferredIDs(pods, available, mustInclude, size, claimed)
+		if ok {
+			claimed[pod.UID] = struct{}{}
+			kube.MarkPredicateConsumed(pod)
+			if p.kubeclient.Client != nil {
+				_ = p.kubeclient.TryUpdatePodCacheAnnotation(pod, map[string]string{
+					kube.PodPredicateTime: strconv.FormatUint(math.MaxUint64, 10),
+				})
+			}
+			klog.Infof("preferred allocation uses DevVolcano pod %s/%s ids %v", pod.Namespace, pod.Name, ids)
+			return ids, true
+		}
+		if !kube.VolcanoAnnotationPending(pods, size, claimed) {
+			return nil, false
+		}
+		if attempt == kube.GetPodFromInformerTime-1 {
+			break
+		}
+		klog.Infof("DevVolcano annotation for size %d not visible yet, retry %d", size, attempt)
+		time.Sleep(time.Second)
+	}
+	return nil, false
 }
 
 // GetPreferredAllocation returns the preferred allocation from the set of devices specified in the request
@@ -138,98 +194,38 @@ func (p *iluvatarDevicePlugin) Allocate(ctx context.Context, reqs *pluginapi.All
 	responses := &pluginapi.AllocateResponse{}
 	klog.Infof("Allocate request: %v", reqs)
 
-	// reset before bind devices
-	uuidResetMap := make(map[string]bool)
-	for _, req := range reqs.ContainerRequests {
-		if p.kubeclient != nil {
-			volcanoDevices, isVolcano := p.UseVolcano(req.DevicesIDs)
-			if isVolcano {
-				req.DevicesIDs = volcanoDevices
-			}
-		}
-		for _, id := range req.DevicesIDs {
-			if !p.devSet.DeviceExist(id) {
-				return nil, fmt.Errorf("Invalid allocation request for '%s': unknown device: %s", ResourceName, id)
-			}
-			// generateIDS: get all chip UUIDs of the device
-			dev := p.devSet.Devices[gpuallocator.Alias(id).Prefix()]
-			if dev == nil {
-				return nil, fmt.Errorf("Invalid allocation request for '%s': device not found: %s", ResourceName, id)
-			}
-			deviceIDs := dev.GenerateIDS()
-			for _, deviceID := range deviceIDs {
-				uuidResetMap[deviceID] = true
-			}
+	containerReqDeviceIDs := make([][]string, 0, len(reqs.ContainerRequests))
+	uuidResetMap := make(map[string]struct{})
 
+	for _, req := range reqs.ContainerRequests {
+		// Kubelet already locked the IDs returned by GetPreferredAllocation.
+		// Substituting DevVolcano here leaves kubelet holding a different set.
+		ids := req.DevicesIDs
+		devices, err := p.resolveDevices(ids)
+		if err != nil {
+			return nil, err
 		}
+		for _, dev := range devices {
+			for _, id := range dev.GenerateIDS() {
+				uuidResetMap[id] = struct{}{}
+			}
+		}
+		containerReqDeviceIDs = append(containerReqDeviceIDs, ids)
 	}
 
-	var uuidResetList []string
-	for uuid := range uuidResetMap {
-		uuidResetList = append(uuidResetList, uuid)
+	resetUUIDList := make([]string, 0, len(uuidResetMap))
+	for id := range uuidResetMap {
+		resetUUIDList = append(resetUUIDList, id)
+	}
+	if err := p.resetAllocateDevicesByCommand(resetUUIDList); err != nil {
+		return nil, err
 	}
 
-	p.resetGpusAndDeviceSet(uuidResetList)
-
-	// After GPU reset, DeviceSet is rebuilt and device UUIDs may have changed.
-	// Re-validate that all requested devices still exist in the new DeviceSet.
-	for _, req := range reqs.ContainerRequests {
-		for _, id := range req.DevicesIDs {
-			if !p.devSet.DeviceExist(id) {
-				return nil, fmt.Errorf("device '%s' no longer exists after GPU reset (UUID may have changed), please retry", id)
-			}
+	for _, ids := range containerReqDeviceIDs {
+		response, err := p.getAllocateResponse(ids)
+		if err != nil {
+			return nil, err
 		}
-	}
-
-	// bind devices
-	for _, req := range reqs.ContainerRequests {
-		response := &pluginapi.ContainerAllocateResponse{}
-		var deviceIDs []string
-		var replicaIDs []string
-
-		// if all of the device is allocated to device plugin, keep container /dev/iluvatar[devMinor] same order with host
-		if p.devSet.Replicas == 0 && len(req.DevicesIDs) == len(p.devSet.Devices) {
-			var devMinors []int
-			for _, device := range p.devSet.Devices {
-				for _, chip := range device.Chips {
-					devMinors = append(devMinors, int(chip.Minor))
-				}
-			}
-			sort.Ints(devMinors)
-
-			// generate device spec list by minor numbers
-			for i, minor := range devMinors {
-				klog.Infof("minor: %d, index: %d", minor, i)
-				klog.Infof("HostPath: %s, ContainerPath: %s", config.HostPathPrefix+config.DeviceName+strconv.Itoa(minor), config.ContainerPathPrefix+config.DeviceName+strconv.Itoa(i))
-				d := pluginapi.DeviceSpec{}
-				d.HostPath = config.HostPathPrefix + config.DeviceName + strconv.Itoa(minor)
-				d.ContainerPath = config.ContainerPathPrefix + config.DeviceName + strconv.Itoa(i) // start from 0 in container
-				d.Permissions = "rw"
-				response.Devices = append(response.Devices, &d)
-			}
-
-			deviceIDs = req.DevicesIDs
-			replicaIDs = req.DevicesIDs
-		} else {
-			deviceSpecList := make(map[string]bool)
-			for _, id := range req.DevicesIDs {
-				deviceID := gpuallocator.Alias(id).Prefix()
-				if _, ok := deviceSpecList[deviceID]; !ok {
-					deviceSpecList[deviceID] = true
-					dev := p.devSet.Devices[deviceID]
-					if dev == nil {
-						return nil, fmt.Errorf("device '%s' not found in DeviceSet after GPU reset", deviceID)
-					}
-					response.Devices = append(response.Devices, dev.GenerateSpecList()...)
-					deviceIDs = append(deviceIDs, dev.GenerateIDS()...)
-				}
-				replicaIDs = append(replicaIDs, id)
-			}
-		}
-		response.Devices = append(response.Devices, p.allocateCommonDeviceSpecs()...)
-		response.Envs = p.allocateEnvs("IX_VISIBLE_DEVICES", deviceIDs)
-		response.Envs["IX_REPLICA_DEVICES"] = strings.Join(replicaIDs, ",")
-
 		responses.ContainerResponses = append(responses.ContainerResponses, response)
 	}
 
@@ -237,9 +233,172 @@ func (p *iluvatarDevicePlugin) Allocate(ctx context.Context, reqs *pluginapi.All
 	return responses, nil
 }
 
-func (p *iluvatarDevicePlugin) allocateEnvs(envvar string, devices []string) map[string]string {
-	return map[string]string{
-		envvar: strings.Join(devices, ","),
+func (p *iluvatarDevicePlugin) getAllocateResponse(requestIDs []string) (*pluginapi.ContainerAllocateResponse, error) {
+	response := &pluginapi.ContainerAllocateResponse{
+		Envs: make(map[string]string),
+	}
+
+	devices, err := p.resolveDevices(requestIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	deviceIDs := p.getUniqueDeviceIDs(devices)
+
+	if p.deviceListStrategies.AnyCDIEnabled() {
+		if err := p.updateResponseForCDI(response, uuid.New().String(), deviceIDs...); err != nil {
+			return nil, fmt.Errorf("failed to get allocate response for CDI: %v", err)
+		}
+	}
+
+	response.Envs[config.ReplicaDevicesEnvVar] = strings.Join(requestIDs, ",")
+
+	if p.deviceListStrategies.AllCDIEnabled() {
+		return response, nil
+	}
+
+	if p.deviceListStrategies.Includes(config.DeviceListStrategyEnvVar) {
+		response.Envs[config.DeviceListEnvVar] = strings.Join(deviceIDs, ",")
+	}
+	if p.deviceListStrategies.Includes(config.DeviceListStrategyVolumeMounts) {
+		p.updateResponseForDeviceMounts(response, deviceIDs)
+	}
+
+	if p.passDeviceSpecs {
+		p.appendDeviceSpecs(response, requestIDs, devices)
+		response.Devices = append(response.Devices, p.allocateCommonDeviceSpecs()...)
+	}
+	return response, nil
+}
+
+// resolveDevices validates request IDs and returns unique physical devices in request order.
+func (p *iluvatarDevicePlugin) resolveDevices(requestIDs []string) ([]*gpuallocator.Device, error) {
+	seen := make(map[string]bool)
+	var devices []*gpuallocator.Device
+	for _, id := range requestIDs {
+		if !p.devSet.DeviceExist(id) {
+			return nil, fmt.Errorf("Invalid allocation request for '%s': unknown device: %s", ResourceName, id)
+		}
+		prefix := gpuallocator.Alias(id).Prefix()
+		if seen[prefix] {
+			continue
+		}
+		seen[prefix] = true
+		devices = append(devices, p.devSet.Devices[prefix])
+	}
+	return devices, nil
+}
+
+func (p *iluvatarDevicePlugin) isFullAllocation(requestIDs []string) bool {
+	return p.devSet.Replicas == 0 && len(requestIDs) == len(p.devSet.Devices)
+}
+
+func (p *iluvatarDevicePlugin) getUniqueDeviceIDs(devices []*gpuallocator.Device) []string {
+	type deviceID struct {
+		index uint
+		uuid  string
+	}
+
+	var ids []deviceID
+	for _, dev := range devices {
+		for _, chip := range dev.Chips {
+			ids = append(ids, deviceID{index: chip.Index, uuid: chip.UUID})
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		return ids[i].index < ids[j].index
+	})
+
+	seen := make(map[string]bool)
+	var out []string
+	for _, id := range ids {
+		value := id.uuid
+		if p.deviceIDStrategy == config.DeviceIDStrategyIndex {
+			value = strconv.Itoa(int(id.index))
+		}
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func (p *iluvatarDevicePlugin) appendDeviceSpecs(response *pluginapi.ContainerAllocateResponse, requestIDs []string, devices []*gpuallocator.Device) {
+	if p.isFullAllocation(requestIDs) {
+		var devMinors []int
+		for _, device := range p.devSet.Devices {
+			for _, chip := range device.Chips {
+				devMinors = append(devMinors, int(chip.Minor))
+			}
+		}
+		sort.Ints(devMinors)
+		for i, minor := range devMinors {
+			klog.Infof("minor: %d, index: %d", minor, i)
+			d := pluginapi.DeviceSpec{
+				HostPath:      config.HostPathPrefix + config.DeviceName + strconv.Itoa(minor),
+				ContainerPath: config.ContainerPathPrefix + config.DeviceName + strconv.Itoa(i),
+				Permissions:   "rw",
+			}
+			response.Devices = append(response.Devices, &d)
+		}
+		return
+	}
+
+	for _, dev := range devices {
+		response.Devices = append(response.Devices, dev.GenerateSpecList()...)
+	}
+}
+
+func (p *iluvatarDevicePlugin) updateResponseForCDI(response *pluginapi.ContainerAllocateResponse, responseID string, deviceIDs ...string) error {
+	var devices []string
+	for _, id := range deviceIDs {
+		devices = append(devices, p.cdiHandler.QualifiedName(config.DefaultCDIClass, id))
+	}
+	devices = append(devices, p.cdiHandler.AdditionalDevices()...)
+	if len(devices) == 0 {
+		return nil
+	}
+
+	if p.deviceListStrategies.Includes(config.DeviceListStrategyCDIAnnotations) {
+		annotations, err := p.getCDIDeviceAnnotations(responseID, devices...)
+		if err != nil {
+			return err
+		}
+		response.Annotations = annotations
+	}
+	if p.deviceListStrategies.Includes(config.DeviceListStrategyCDICRI) {
+		for _, device := range devices {
+			response.CDIDevices = append(response.CDIDevices, &pluginapi.CDIDevice{Name: device})
+		}
+	}
+	return nil
+}
+
+func (p *iluvatarDevicePlugin) getCDIDeviceAnnotations(id string, devices ...string) (map[string]string, error) {
+	annotations, err := cdiapi.UpdateAnnotations(map[string]string{}, "ix-device-plugin", id, devices)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add CDI annotations: %v", err)
+	}
+	if p.cdiAnnotationPrefix == config.DefaultCDIAnnotationPrefix {
+		return annotations, nil
+	}
+	updated := make(map[string]string)
+	for k, v := range annotations {
+		newKey := p.cdiAnnotationPrefix + strings.TrimPrefix(k, config.DefaultCDIAnnotationPrefix)
+		updated[newKey] = v
+	}
+	return updated, nil
+}
+
+func (p *iluvatarDevicePlugin) updateResponseForDeviceMounts(response *pluginapi.ContainerAllocateResponse, deviceIDs []string) {
+	response.Envs[config.DeviceListEnvVar] = config.DeviceListAsVolumeMountsContainerPathRoot
+	for _, id := range deviceIDs {
+		response.Mounts = append(response.Mounts, &pluginapi.Mount{
+			HostPath:      config.DeviceListAsVolumeMountsHostPath,
+			ContainerPath: filepath.Join(config.DeviceListAsVolumeMountsContainerPathRoot, id),
+		})
 	}
 }
 
@@ -263,31 +422,4 @@ func (p *iluvatarDevicePlugin) allocateCommonDeviceSpecs() []*pluginapi.DeviceSp
 	}
 
 	return specs
-}
-
-func (p *iluvatarDevicePlugin) allocateMountsByDeviceID(deviceID string) *pluginapi.Mount {
-	var mount pluginapi.Mount
-
-	for _, dev := range p.devSet.Devices {
-		if deviceID == dev.UUID {
-			// Mount for iluvatar pod
-		}
-
-	}
-
-	return &mount
-}
-
-func (p *iluvatarDevicePlugin) allocateDevicesByDeviceID(hostminor uint, num int) *pluginapi.DeviceSpec {
-	var device pluginapi.DeviceSpec
-
-	hostPathPrefix := "/dev/"
-	containerPathPrefix := "/dev/"
-
-	// Expose the device node for iluvatar pod.
-	device.HostPath = hostPathPrefix + deviceName + strconv.Itoa(int(hostminor))
-	device.ContainerPath = containerPathPrefix + deviceName + strconv.Itoa(num)
-	device.Permissions = "rw"
-
-	return &device
 }

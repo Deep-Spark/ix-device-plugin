@@ -1,0 +1,24 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ix-e2e-gpu-job
+  labels:
+    app.iluvatar.com: ix-device-plugin-e2e
+spec:
+  template:
+    metadata:
+      labels:
+        app.iluvatar.com: ix-device-plugin-e2e
+    spec:
+      restartPolicy: Never
+      containers:
+       - name: corex-example
+         image: registry.iluvatar.com.cn:10443/k8s/corex:5.0.0
+         command: ["/usr/local/corex/bin/ixsmi"]
+         resources:
+            limits:
+              iluvatar.com/gpu: "1"
+      tolerations:
+        - key: "iluvatar.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"

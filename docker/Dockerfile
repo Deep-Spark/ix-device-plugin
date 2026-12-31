@@ -14,18 +14,22 @@
 # limitations under the License.
 
 
-FROM ubuntu:20.04
-RUN mkdir /usr/local/corex
+FROM ubuntu:22.04
+
+# Upgrade packages that customer Trivy marks HIGH (apt/gpgv/openssl).
+RUN apt-get update \
+    && apt-get install -y --only-upgrade \
+        apt \
+        libapt-pkg6.0 \
+        gpgv \
+        libssl3 \
+        openssl \
+    && rm -rf /var/lib/apt/lists/*
 
 ARG EXEC
-ARG LIB_DIR
-ARG BIN_DIR
+ARG IXFD_EXEC
 COPY $EXEC /usr/bin
-COPY $LIB_DIR /usr/local/corex/lib64
-COPY $BIN_DIR /usr/local/corex/bin
-
-ENV LD_LIBRARY_PATH="/usr/local/corex/lib64"
-ENV PATH="/usr/local/corex/bin:${PATH}"
+COPY $IXFD_EXEC /usr/bin
 
 LABEL io.k8s.display-name="IX Device Plugin"
 LABEL name="IX Device Plugin"
@@ -33,7 +37,7 @@ LABEL vendor="Iluvatar Corex"
 ARG PLUGIN_VERSION="N/A"
 LABEL version=${PLUGIN_VERSION}
 LABEL release="N/A"
-LABEL summary="IluvatarCorex device plugin for Kubernetes"
+LABEL summary="IluvatarCorex device plugin for Kubernetes with integrated ix-feature-discovery (optional)"
 LABEL description="See summary"
 
 ENTRYPOINT ["ix-device-plugin"]

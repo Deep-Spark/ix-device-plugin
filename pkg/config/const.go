@@ -21,3 +21,26 @@ const HostPathPrefix = "/dev/"
 const ContainerPathPrefix = "/dev/"
 const UdevWatcherSubsystem = "iluvatar-sys"
 const ConfigDirectory = "/ixconfig/ix-config"
+
+const (
+	DeviceListStrategyEnvVar         = "envvar"
+	DeviceListStrategyVolumeMounts   = "volume-mounts"
+	DeviceListStrategyCDIAnnotations = "cdi-annotations"
+	DeviceListStrategyCDICRI         = "cdi-cri"
+
+	DeviceIDStrategyUUID  = "uuid"
+	DeviceIDStrategyIndex = "index"
+
+	DefaultCDIAnnotationPrefix = "cdi.k8s.io/"
+	DefaultIxCDIHookPath       = "/usr/local/iluvatar/toolkit/ix-cdi-hook"
+	DefaultContainerDriverRoot = "/driver-root"
+	DefaultIxDriverRoot        = "/usr/local/corex"
+	DefaultIxDevRoot           = "/"
+	DefaultCDIVendor           = "k8s.device-plugin.iluvatar.com"
+	DefaultCDIClass            = "gpu"
+
+	DeviceListEnvVar                          = "IX_VISIBLE_DEVICES"
+	ReplicaDevicesEnvVar                      = "IX_REPLICA_DEVICES"
+	DeviceListAsVolumeMountsHostPath          = "/dev/null"
+	DeviceListAsVolumeMountsContainerPathRoot = "/var/run/iluvatar-container-devices"
+)

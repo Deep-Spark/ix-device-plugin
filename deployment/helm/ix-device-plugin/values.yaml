@@ -1,0 +1,190 @@
+# Default values for ix-device-plugin.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+image:
+  repository: ix-device-plugin
+  pullPolicy: IfNotPresent
+  tag: "5.1.0"
+
+imagePullSecrets: []
+
+resourceName:
+  resourceName: "iluvatar.com/gpu"
+
+resources: {}
+  # We usually recommend not to specify default resources and to leave this as a conscious
+  # choice for the user. This also increases chances charts run on environments with little
+  # resources, such as Minikube. If you do want to specify resources, uncomment the following
+  # lines, adjust them as necessary, and remove the curly braces after 'resources:'.
+  # limits:
+  #   cpu: 100m
+  #   memory: 128Mi
+  # requests:
+  #   cpu: 100m
+  #   memory: 128Mi
+
+securityContext:
+  privileged: true
+  capabilities:
+    drop:
+    - ALL
+
+podAnnotations:
+  scheduler.alpha.kubernetes.io/critical-pod: ""
+podLabels: {}
+
+livenessProbe:
+  exec:
+    command: ["ls", "/var/lib/kubelet/device-plugins/iluvatar-gpu.sock"]
+  periodSeconds: 5
+
+startupProbe:
+  exec:
+    command: ["ls", "/var/lib/kubelet/device-plugins/iluvatar-gpu.sock"]
+  periodSeconds: 5
+
+volumes:
+  - name: device-plugin
+    hostPath:
+      path: /var/lib/kubelet/device-plugins
+  - name: udev-ctl
+    hostPath:
+      path: /run/udev
+  - name: sys
+    hostPath:
+      path: /sys
+  - name: iluvatar-pci-driver
+    hostPath:
+      path: /sys/bus/pci/drivers/iluvatar
+  - name: udev-etc
+    hostPath:
+      path: /etc/udev/
+  - name: dev
+    hostPath:
+      path: /dev
+  - name: ix-device-plugin-log
+    hostPath:
+      path: /var/log/iluvatarcorex
+      type: DirectoryOrCreate
+  - name: pod-resources
+    hostPath:
+      path: /var/lib/kubelet/pod-resources/
+  - name: driver-root
+    hostPath:
+      path: /usr/local/corex
+      type: Directory
+  - name: cdi-root
+    hostPath:
+      path: /var/run/cdi
+      type: DirectoryOrCreate
+  
+volumeMounts:
+  - name: device-plugin
+    mountPath: /var/lib/kubelet/device-plugins
+  - name: udev-ctl
+    mountPath: /run/udev
+    readOnly: true
+  - name: sys
+    mountPath: /sys
+    readOnly: true
+  - name: iluvatar-pci-driver
+    mountPath: /sys/bus/pci/drivers/iluvatar
+    readOnly: false
+  - name: dev
+    mountPath: /dev
+  - name: ix-device-plugin-log
+    mountPath: /var/log/iluvatarcorex/
+  - name: pod-resources
+    mountPath: /var/lib/kubelet/pod-resources
+  - name: driver-root
+    mountPath: /driver-root
+    readOnly: true
+  - name: cdi-root
+    mountPath: /var/run/cdi
+  
+cfgName: ix-config
+ixConfig:
+  flags:
+    splitboard: true
+    usevolcano: false
+    reset_gpu: false
+
+# Optional CDI / device-list injection. Empty values omit the env and the
+# binary defaults to envvar (IX_VISIBLE_DEVICES only; no DeviceSpec).
+deviceListStrategy: ""
+deviceIDStrategy: ""
+# When true, set PASS_DEVICE_SPECS so Allocate also mounts /dev/iluvatar*
+# into the devices cgroup (CPUManager, or no-toolkit fallback). Default true.
+compatWithCPUManager: true
+cdi:
+  annotationPrefix: ""
+  hookPath: ""
+ixDriverRoot: ""
+
+# Main ix-device-plugin daemonset switch.
+devicePlugin:
+  enabled: true
+
+# ix-feature-discovery: A dedicated DaemonSet using the same image as the device-plugin,
+# but overriding the command to ix-feature-discovery.
+
+# If devicePlugin.enabled=true and ixfd.enabled=false: only device-plugin is deployed.
+# If devicePlugin.enabled=true and ixfd.enabled=true: both device-plugin and feature-discovery are deployed.
+# If devicePlugin.enabled=false and ixfd.enabled=true: feature-discovery is deployed in standalone mode.
+ixfd:
+  enabled: false
+  name: ix-feature-discovery
+  priorityClassName: ""
+  # Enable hostNetwork to allow the pod to get RDMA network information from the host network namespace.
+  hostNetwork: true
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: ""
+  command: ["/usr/bin/ix-feature-discovery"]
+  securityContext:
+    privileged: true
+  podAnnotations: {}
+  podLabels: {}
+  resources: {}
+  livenessProbe: {}
+  startupProbe: {}
+  volumes:
+    - name: output-dir
+      hostPath:
+        path: /etc/kubernetes/node-feature-discovery/features.d
+    - name: host-sys
+      hostPath:
+        path: /sys
+    - name: driver-root
+      hostPath:
+        path: /usr/local/corex
+        type: Directory
+    - name: dev
+      hostPath:
+        path: /dev
+  volumeMounts:
+    - name: output-dir
+      mountPath: /etc/kubernetes/node-feature-discovery/features.d
+    - name: host-sys
+      mountPath: /sys
+    - name: driver-root
+      mountPath: /driver-root
+      readOnly: true
+    - name: dev
+      mountPath: /dev
+  nodeSelector: {}
+  affinity: {}
+  tolerations: {}
+
+# node-feature-discovery subchart configuration.
+# If nfd.enabled=true, the official NFD will be deployed as a subchart.
+# If nfd.enabled=false, NFD will not be deployed (useful when NFD is already installed on the cluster).
+nfd:
+  enabled: false
+  nameOverride: node-feature-discovery
+  master:
+    serviceAccount:
+      name: node-feature-discovery
+      create: true

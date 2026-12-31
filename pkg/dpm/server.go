@@ -18,11 +18,14 @@ limitations under the License.
 package dpm
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path"
+	"sync"
 	"time"
 
+	"gitee.com/deep-spark/ix-device-plugin/pkg/cdi"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/config"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/gpuallocator"
 	"gitee.com/deep-spark/ix-device-plugin/pkg/kube"
@@ -50,22 +53,29 @@ type server struct {
 	grpcServer *grpc.Server
 }
 
-func newServer(cfg *config.Config) *server {
+func newServer(cfg *config.Config, strategies config.DeviceListStrategies, cdiHandler cdi.Interface) *server {
 	ret := &server{
 		socket:        pluginapi.DevicePluginPath + iluvatarDevicePluginSocket,
 		kubeletSocket: pluginapi.KubeletSocket,
 		grpcServer:    nil,
 		iluvatarDevicePlugin: iluvatarDevicePlugin{
 			iluvatarDevice: iluvatarDevice{
-				devSet:          gpuallocator.BuildDeviceSet(cfg),
-				stopCheckHeal:   make(chan struct{}),
-				deviceCh:        make(chan *gpuallocator.Device),
-				volcanoUpdateCh: make(chan struct{}),
-				kubeclient:      nil,
-				resetClient:     nil,
+				devSet:                gpuallocator.BuildDeviceSet(cfg),
+				stopCheckHeal:         make(chan struct{}),
+				deviceCh:              make(chan *gpuallocator.Device),
+				volcanoUpdateCh:       make(chan struct{}),
+				kubeclient:            nil,
+				resetClient:           nil,
+				resetHealthGraceUntil: make(map[string]time.Time),
 			},
-			name:     ResourceName,
-			stopList: make(chan struct{}),
+			name:                 ResourceName,
+			stopList:             make(chan struct{}),
+			resetAllocateMu:      sync.Mutex{},
+			deviceListStrategies: strategies,
+			deviceIDStrategy:     cfg.Flags.Plugin.DeviceIDStrategy,
+			cdiHandler:           cdiHandler,
+			cdiAnnotationPrefix:  cfg.Flags.Plugin.CDIAnnotationPrefix,
+			passDeviceSpecs:      cfg.Flags.Plugin.PassDeviceSpecs,
 		},
 	}
 
@@ -81,13 +91,14 @@ func newServer(cfg *config.Config) *server {
 
 	klog.Infof("Config ResetGpu flag: %v", cfg.Flags.ResetGpu)
 	if cfg.Flags.ResetGpu {
-		klog.Info("Creating resetClient because ResetGpu is enabled")
-		ret.resetClient = kube.NewResetClient()
-	} else {
-		klog.Info("ResetClient not created because ResetGpu is disabled")
+		var err error
+		ret.resetClient, err = kube.NewResetClient()
+		if err != nil {
+			klog.Errorf("Failed to create GPU reset coordinator: %v", err)
+			klog.Flush()
+			os.Exit(1)
+		}
 	}
-
-	ret.devSet.ShowLayout()
 
 	return ret
 }
@@ -112,7 +123,9 @@ func (s *server) start() error {
 	klog.Infof("Register device plugin for '%s' with Kubelet", s.name)
 
 	if s.resetClient != nil {
-		go s.resetClient.InitCmInformer()
+		if err := s.resetClient.Initialize(context.Background()); err != nil {
+			return fmt.Errorf("failed to initialize GPU reset coordinator: %v", err)
+		}
 	}
 
 	go s.checkHealth()

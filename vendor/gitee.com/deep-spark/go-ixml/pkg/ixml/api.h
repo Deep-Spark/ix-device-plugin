@@ -2219,6 +2219,18 @@ extern "C"
 
     nvmlReturn_t DECLDIR ixmlDeviceGetHealth(nvmlDevice_t device, unsigned long long *health);
 
+    nvmlReturn_t DECLDIR ixmlDeviceGetGpuBusyStatus(nvmlDevice_t device, unsigned int *busy_status);
+
+    nvmlReturn_t DECLDIR ixmlDeviceFastClearDevice(nvmlDevice_t device);
+
+    nvmlReturn_t DECLDIR ixmlDeviceReset(nvmlDevice_t device);
+
+    nvmlReturn_t DECLDIR ixmlDeviceGetResetStatus(nvmlDevice_t device, unsigned int *status);
+
+    nvmlReturn_t DECLDIR ixmlDeviceSetResetStatus(nvmlDevice_t device, unsigned int status);
+
+    nvmlReturn_t DECLDIR ixmlDeviceGetComputeAllProcesses(nvmlDevice_t device, unsigned int *infoCount, nvmlProcessInfo_t *infos);
+
 #ifdef __cplusplus
 }
 #endif

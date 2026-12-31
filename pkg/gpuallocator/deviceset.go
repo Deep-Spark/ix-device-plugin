@@ -19,9 +19,11 @@ package gpuallocator
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitee.com/deep-spark/ix-device-plugin/pkg/config"
@@ -60,12 +62,15 @@ type Device struct {
 }
 
 type DeviceSet struct {
-	Devices  map[string]*Device
-	Lk       sync.Mutex
-	Count    uint
-	Cfg      *config.Config
-	Replicas int
-	ixmlLock sync.Mutex
+	Devices                map[string]*Device
+	Lk                     sync.Mutex
+	Count                  uint
+	Cfg                    *config.Config
+	Replicas               int
+	ixmlLock               sync.Mutex
+	resetUdevSuppressCount int32
+	lastLinksLayout        string
+	linksLayoutInited      bool
 }
 
 type DeviceList []*Device
@@ -156,7 +161,7 @@ func buildChip(index uint, d ixml.Device) *Chip {
 	}
 
 	health, err := d.DeviceGetHealth()
-	herr := ixml.CheckDeviceError(health)
+	herr := ixml.CheckDeviceError(health, d)
 	if err != nil {
 		klog.Warningf("Unhealthy: dev:%v   err:%v\n", chip.UUID, err)
 		chip.Health = pluginapi.Unhealthy
@@ -225,12 +230,17 @@ func resetTopological(devs *map[string]*Device) {
 				continue
 			}
 			if i != j {
+				nvlink := GetNVLink(c1.Operations, c2.Operations)
+				if nvlink != P2PLinkUnknown {
+					d1.Links[j] = append(d1.Links[j], P2PLink{d2, nvlink})
+					// After GPUs are connected via iXLink, there is no need to call GetP2PLink
+					continue
+				}
+
 				p2plink := GetP2PLink(c1.Operations, c2.Operations)
 				if p2plink != P2PLinkUnknown {
 					d1.Links[j] = append(d1.Links[j], P2PLink{d2, p2plink})
 				}
-
-				//TODO nvlink assign
 			}
 		}
 	}
@@ -296,7 +306,7 @@ func processMultiChip(sideEffect *DeviceSet, ChipList []*Chip) {
 	}
 
 	for _, chip := range libctx.unManagedChip {
-		klog.Info("Warning: still have chips is not recognized :%v", chip)
+		klog.Infof("Warning: still have chips is not recognized :%v", chip)
 	}
 }
 
@@ -414,11 +424,25 @@ func BuildDeviceSet(cfg *config.Config) *DeviceSet {
 	return &ds
 }
 
+// RebuildNow forces a full rescan/reconcile to refresh device handles.
+func (d *DeviceSet) RebuildNow() error {
+	chips, err := scanAllChips()
+	if err != nil {
+		return err
+	}
+	reconcileDeviceSet(d, chips)
+	return nil
+}
+
 func (d *DeviceSet) updateDeviceEvent() {
 	klog.Info("Start Update DeviceSet")
 	// Always do a full scan + full rebuild
 	chips, err := scanAllChips()
 	if err != nil {
+		if !ixml.IsInitialized() {
+			klog.V(4).Info("IXML is not initialized, skip udev-triggered DeviceSet update")
+			return
+		}
 		klog.Infof("get device count failed, Failed to update Udev event.")
 		return
 	}
@@ -446,14 +470,52 @@ func (d *DeviceSet) updateDeviceEvent() {
 	libctx.timeLck.Unlock()
 }
 
+func (d *DeviceSet) BeginResetUdevSuppress(uuid string) {
+	count := atomic.AddInt32(&d.resetUdevSuppressCount, 1)
+	klog.Infof("Begin suppress udev scan during reset: uuid=%s active=%d", uuid, count)
+}
+
+func (d *DeviceSet) BeginResetUdevSuppressForGpus(uuids []string) {
+	for _, uuid := range uuids {
+		d.BeginResetUdevSuppress(uuid)
+	}
+}
+
+func (d *DeviceSet) EndResetUdevSuppress(uuid string) {
+	count := atomic.AddInt32(&d.resetUdevSuppressCount, -1)
+	if count < 0 {
+		atomic.StoreInt32(&d.resetUdevSuppressCount, 0)
+		count = 0
+	}
+	klog.Infof("End suppress udev scan during reset: uuid=%s active=%d", uuid, count)
+}
+
+func (d *DeviceSet) EndResetUdevSuppressForGpus(uuids []string) {
+	for _, uuid := range uuids {
+		d.EndResetUdevSuppress(uuid)
+	}
+}
+
+func (d *DeviceSet) shouldSuppressUdevScan() bool {
+	return atomic.LoadInt32(&d.resetUdevSuppressCount) > 0
+}
+
 func (d *DeviceSet) UpdateUdev(dev *udev.Device) {
 	action := dev.Action()
 	switch action {
 	case "add":
 		klog.Infof("-- Add    -- udev event\n")
+		if d.shouldSuppressUdevScan() {
+			klog.Infof("Skip udev add-triggered scanAllChips during reset window")
+			return
+		}
 		d.updateDeviceEvent()
 	case "remove":
 		klog.Infof("-- Remove -- udev event\n")
+		if d.shouldSuppressUdevScan() {
+			klog.Infof("Skip udev remove-triggered scanAllChips during reset window")
+			return
+		}
 		d.updateDeviceEvent()
 	case "change":
 		klog.Infof("-- Change -- udev event\n")
@@ -469,6 +531,10 @@ func scanAllChips() ([]*Chip, error) {
 
 	count, err := ixml.GetDeviceCount()
 	if err != nil {
+		if !ixml.IsInitialized() {
+			klog.V(4).Info("IXML is not initialized, skip scan all chips")
+			return nil, err
+		}
 		klog.Infof("get device count failed.")
 		return nil, err
 	}
@@ -481,6 +547,16 @@ func scanAllChips() ([]*Chip, error) {
 			klog.Errorf("Failed to get device-%d handle: %v", i, err)
 			continue
 		}
+
+		// unset serial number device will be skipped
+		serialNumber, err := devHandler.DeviceGetSerial()
+		if err != nil {
+			klog.Warningf("Failed to get device-%d serial number: %v", i, err)
+		} else if isUnsetDeviceSerial(serialNumber) {
+			klog.Warningf("Skip device-%d due to unset serial number: %q", i, serialNumber)
+			continue
+		}
+
 		c := buildChip(i, devHandler)
 		if c == nil {
 			klog.Error("Undetected Chip")
@@ -492,6 +568,14 @@ func scanAllChips() ([]*Chip, error) {
 
 	klog.Infof("Real device count = %d", len(chips))
 	return chips, nil
+}
+
+func isUnsetDeviceSerial(serialNumber string) bool {
+	serialNumber = strings.TrimSpace(serialNumber)
+	if serialNumber == "" {
+		return true
+	}
+	return strings.Trim(serialNumber, "0") == ""
 }
 
 func reconcileDeviceSet(ds *DeviceSet, chips []*Chip) {
@@ -519,16 +603,47 @@ func reconcileDeviceSet(ds *DeviceSet, chips []*Chip) {
 	ds.ShowLayout()
 }
 
-func (d *DeviceSet) ShowLayout() {
-	for id, dev := range d.Devices {
-		klog.Infof("Dev ID:%v\n", id)
-		for tid, linkLst := range dev.Links {
-			klog.Infof("\t\t--->\tTarget ID:%v", tid)
-			for _, link := range linkLst {
-				klog.Infof("\t\t\t\t---->\tLink Type:%v", link.Type)
+// linksLayoutSnapshot returns a stable string fingerprint of all Devices' Links.
+func (d *DeviceSet) linksLayoutSnapshot() string {
+	ids := make([]string, 0, len(d.Devices))
+	for id := range d.Devices {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	var b strings.Builder
+	for _, id := range ids {
+		dev := d.Devices[id]
+		b.WriteString(id)
+		b.WriteByte('\n')
+
+		tids := make([]string, 0, len(dev.Links))
+		for tid := range dev.Links {
+			tids = append(tids, tid)
+		}
+		sort.Strings(tids)
+		for _, tid := range tids {
+			b.WriteString("\t")
+			b.WriteString(tid)
+			b.WriteByte(':')
+			for _, link := range dev.Links[tid] {
+				fmt.Fprintf(&b, " %v", link.Type)
 			}
+			b.WriteByte('\n')
 		}
 	}
+	return b.String()
+}
+
+// ShowLayout logs Links topology on first call, and again only when the structure changes.
+func (d *DeviceSet) ShowLayout() {
+	snapshot := d.linksLayoutSnapshot()
+	if d.linksLayoutInited && snapshot == d.lastLinksLayout {
+		return
+	}
+	d.linksLayoutInited = true
+	d.lastLinksLayout = snapshot
+	klog.Infof("GPU Links topology:\n%s", snapshot)
 }
 
 func (d *DeviceSet) Filter(uuids []string) (DeviceList, error) {

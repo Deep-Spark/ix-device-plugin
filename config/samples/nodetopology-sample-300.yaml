@@ -1,0 +1,59 @@
+apiVersion: topology.iluvatar.com/v1alpha1
+kind: NodeTopology
+metadata:
+  name: compute-tray-1
+spec:
+  nodeName: compute-tray-1
+  devices:
+    gpus:
+      - id: 0
+        uuid: gpu0000000
+      - id: 1
+        uuid: gpu1111111
+    nics:
+    - id: rdma_nic_0
+      networkInterfaces:
+      - mtu: 1500
+        name: enp216s0f0np0
+        rdmaPort:
+          number: 1
+          state: DOWN
+      rdmaDevice: mlx5_0
+    - id: rdma_nic_1
+      networkInterfaces:
+      - ipv4:
+        - address: 192.168.100.11
+          networkCIDR: 192.168.100.0/24
+        mtu: 1500
+        name: enp216s0f1np1
+        rdmaPort:
+          number: 1
+          state: ACTIVE
+      rdmaDevice: mlx5_1
+  numaNodes:
+    - id: 0
+      pcieSwitches:
+        - name: PEX89144_A
+          devices:
+            gpus: [0, 1]
+            nics: [nic_0]
+    - id: 1
+      pcieSwitches:
+        - name: PEX89144_C
+          devices:
+            gpus: [4, 5]
+            nics: [nic_2]
+  onSameBoard:
+    - [0, 1]
+    - [2, 3]
+  ixlinks:
+    - [0, 1, 2, 3, 4, 5, 6, 7]
+  # 超节点全互联信息
+  fabricInfo:
+    - gpu: 0
+      # clusterUuid和cliqueid相同时代表一个全互联域
+      clusterUuid: "1111111"
+      cliqueid: "1111111"
+    - gpu: 1
+      clusterUuid: "1111111"
+      cliqueid: "1111111"

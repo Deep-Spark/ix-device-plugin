@@ -1,0 +1,194 @@
+# Copyright (c) 2024, Shanghai Iluvatar CoreX Semiconductor Co., Ltd.
+# All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: kube-system
+  name: ix-device-plugin-sa
+  labels:
+    app.kubernetes.io/name: ix-device-plugin
+---
+apiVersion: v1
+kind: ConfigMap
+data:
+  ix-config: |-
+    resourceName: iluvatar.com/gpu
+    flags:
+      reset_gpu: false
+      splitboard: true
+      usevolcano: false
+metadata:
+  namespace: kube-system
+  name: ix-config
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ix-device-plugin-cluster-role
+  labels:
+    app.kubernetes.io/name: ix-device-plugin
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "update", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ix-device-plugin-cluster-rolebinding
+  labels:
+    app.kubernetes.io/name: ix-device-plugin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ix-device-plugin-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: ix-device-plugin-sa
+    namespace: kube-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  namespace: kube-system
+  name: ix-device-plugin
+  labels:
+    app.kubernetes.io/name: ix-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ix-device-plugin
+  template:
+    metadata:
+      annotations:
+        scheduler.alpha.kubernetes.io/critical-pod: ""
+      labels:
+        app.kubernetes.io/name: ix-device-plugin
+    spec:
+      serviceAccountName: ix-device-plugin-sa
+      priorityClassName: "system-node-critical"
+      securityContext:
+        null
+      containers:
+        - name: ix-device-plugin
+          securityContext:
+            capabilities:
+              drop:
+              - ALL
+            privileged: true
+          image: "ix-device-plugin:5.1.0"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: LD_LIBRARY_PATH
+              value: /driver-root/lib64
+            - name: PASS_DEVICE_SPECS
+              value: "true"
+          livenessProbe:
+            exec:
+              command:
+              - ls
+              - /var/lib/kubelet/device-plugins/iluvatar-gpu.sock
+            periodSeconds: 5
+          startupProbe:
+            exec:
+              command:
+              - ls
+              - /var/lib/kubelet/device-plugins/iluvatar-gpu.sock
+            periodSeconds: 5
+          resources:
+            {}
+          volumeMounts:
+            - mountPath: /var/lib/kubelet/device-plugins
+              name: device-plugin
+            - mountPath: /run/udev
+              name: udev-ctl
+              readOnly: true
+            - mountPath: /sys
+              name: sys
+              readOnly: true
+            - mountPath: /sys/bus/pci/drivers/iluvatar
+              name: iluvatar-pci-driver
+              readOnly: false
+            - mountPath: /dev
+              name: dev
+            - mountPath: /var/log/iluvatarcorex/
+              name: ix-device-plugin-log
+            - mountPath: /var/lib/kubelet/pod-resources
+              name: pod-resources
+            - mountPath: /driver-root
+              name: driver-root
+              readOnly: true
+            - mountPath: /var/run/cdi
+              name: cdi-root
+            - name: ixc
+              mountPath: /ixconfig
+      volumes:
+        - hostPath:
+            path: /var/lib/kubelet/device-plugins
+          name: device-plugin
+        - hostPath:
+            path: /run/udev
+          name: udev-ctl
+        - hostPath:
+            path: /sys
+          name: sys
+        - hostPath:
+            path: /sys/bus/pci/drivers/iluvatar
+          name: iluvatar-pci-driver
+        - hostPath:
+            path: /etc/udev/
+          name: udev-etc
+        - hostPath:
+            path: /dev
+          name: dev
+        - name: ix-device-plugin-log
+          hostPath:
+            path: /var/log/iluvatarcorex
+            type: DirectoryOrCreate
+        - hostPath:
+            path: /var/lib/kubelet/pod-resources/
+          name: pod-resources
+        - hostPath:
+            path: /usr/local/corex
+            type: Directory
+          name: driver-root
+        - hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
+          name: cdi-root
+        - name: ixc
+          configMap:
+              name: ix-config
