@@ -251,6 +251,47 @@ extern "C"
     } nvmlEnableState_t;
 
     /**
+     * Memory error types
+     */
+    typedef enum nvmlMemoryErrorType_enum
+    {
+        /**
+         * A memory error that was corrected
+         *
+         * For ECC errors, these are single bit errors
+         * For Texture memory, these are errors fixed by resend
+         */
+        NVML_MEMORY_ERROR_TYPE_CORRECTED = 0,
+        /**
+         * A memory error that was not corrected
+         *
+         * For ECC errors, these are double bit errors
+         * For Texture memory, these are errors where the resend fails
+         */
+        NVML_MEMORY_ERROR_TYPE_UNCORRECTED = 1,
+
+        // Keep this last
+        NVML_MEMORY_ERROR_TYPE_COUNT
+    } nvmlMemoryErrorType_t;
+
+    /**
+     * ECC counter types.
+     *
+     * Note: Volatile counts are reset each time the driver loads. On Windows this is once per boot. On Linux this can be more frequent.
+     *       On Linux the driver unloads when no active clients exist. If persistence mode is enabled or there is always a driver
+     *       client active (e.g. X11), then Linux also sees per-boot behavior. If not, volatile counts are reset each time a compute app
+     *       is run.
+     */
+    typedef enum nvmlEccCounterType_enum
+    {
+        NVML_VOLATILE_ECC = 0,  //!< Volatile counts are reset each time the driver loads.
+        NVML_AGGREGATE_ECC = 1, //!< Aggregate counts persist across reboots (i.e. for the lifetime of the device)
+
+        // Keep this last
+        NVML_ECC_COUNTER_TYPE_COUNT //!< Count of memory counter types
+    } nvmlEccCounterType_t;
+
+    /**
      * Clock types.
      *
      * All speeds are in Mhz.
@@ -304,6 +345,33 @@ extern "C"
 
         // there is purposefully no COUNT here because of the need for spacing above
     } nvmlGpuTopologyLevel_t;
+
+    /**
+     * P2P Capability Index Status
+     */
+    typedef enum nvmlGpuP2PStatus_enum
+    {
+        NVML_P2P_STATUS_OK = 0,
+        NVML_P2P_STATUS_CHIPSET_NOT_SUPPORED,
+        NVML_P2P_STATUS_GPU_NOT_SUPPORTED,
+        NVML_P2P_STATUS_IOH_TOPOLOGY_NOT_SUPPORTED,
+        NVML_P2P_STATUS_DISABLED_BY_REGKEY,
+        NVML_P2P_STATUS_NOT_SUPPORTED,
+        NVML_P2P_STATUS_UNKNOWN
+    } nvmlGpuP2PStatus_t;
+
+    /**
+     * P2P Capability Index
+     */
+    typedef enum nvmlGpuP2PCapsIndex_enum
+    {
+        NVML_P2P_CAPS_INDEX_READ = 0,
+        NVML_P2P_CAPS_INDEX_WRITE,
+        NVML_P2P_CAPS_INDEX_NVLINK,
+        NVML_P2P_CAPS_INDEX_ATOMICS,
+        NVML_P2P_CAPS_INDEX_PROP,
+        NVML_P2P_CAPS_INDEX_UNKNOWN
+    } nvmlGpuP2PCapsIndex_t;
 
     /**
      * Information about running compute processes on the GPU, legacy version
@@ -650,6 +718,11 @@ extern "C"
  * Buffer size guaranteed to be large enough for pci bus id for ::busIdLegacy
  */
 #define NVML_DEVICE_PCI_BUS_ID_BUFFER_V2_SIZE 16
+
+/**
+ * Maximum number of NVLinks supported.
+ */
+#define NVML_NVLINK_MAX_LINKS 6
 
 #define ixmlHealthSYSHUBError 0x0000000000000001LL
 #define ixmlHealthMCError 0x0000000000000002LL
@@ -1308,6 +1381,37 @@ extern "C"
      *         - \ref NVML_ERROR_UNKNOWN           on any unexpected error
      */
     nvmlReturn_t DECLDIR nvmlDeviceGetMultiGpuBoard(nvmlDevice_t device, unsigned int *multiGpuBool);
+
+    /**
+     * Retrieves the total ECC error counts for the device.
+     *
+     * For Fermi &tm; or newer fully supported devices.
+     * Only applicable to devices with ECC.
+     * Requires \a NVML_INFOROM_ECC version 1.0 or higher.
+     * Requires ECC Mode to be enabled.
+     *
+     * The total error count is the sum of errors across each of the separate memory systems, i.e. the total set of
+     * errors across the entire device.
+     *
+     * See \ref nvmlMemoryErrorType_t for a description of available error types.\n
+     * See \ref nvmlEccCounterType_t for a description of available counter types.
+     *
+     * @param device                               The identifier of the target device
+     * @param errorType                            Flag that specifies the type of the errors.
+     * @param counterType                          Flag that specifies the counter-type of the errors.
+     * @param eccCounts                            Reference in which to return the specified ECC errors
+     *
+     * @return
+     *         - \ref NVML_SUCCESS                 if \a eccCounts has been set
+     *         - \ref NVML_ERROR_UNINITIALIZED     if the library has not been successfully initialized
+     *         - \ref NVML_ERROR_INVALID_ARGUMENT  if \a device, \a errorType or \a counterType is invalid, or \a eccCounts is NULL
+     *         - \ref NVML_ERROR_NOT_SUPPORTED     if the device does not support this feature
+     *         - \ref NVML_ERROR_GPU_IS_LOST       if the target GPU has fallen off the bus or is otherwise inaccessible
+     *         - \ref NVML_ERROR_UNKNOWN           on any unexpected error
+     *
+     * @see nvmlDeviceClearEccErrorCounts()
+     */
+    nvmlReturn_t DECLDIR nvmlDeviceGetTotalEccErrors(nvmlDevice_t device, nvmlMemoryErrorType_t errorType, nvmlEccCounterType_t counterType, unsigned long long *eccCounts);
 
     /**
      * Retrieves the PCI attributes of this device.
@@ -1975,6 +2079,41 @@ extern "C"
     /** @} */
     nvmlReturn_t DECLDIR nvmlDeviceGetTopologyCommonAncestor(nvmlDevice_t device1, nvmlDevice_t device2, nvmlGpuTopologyLevel_t *pathInfo);
 
+    /**
+     * Retrieves the P2P status between two devices
+     *
+     * For all fully supported products.
+     *
+     * @param device1                              The identifier of the first device
+     * @param device2                              The identifier of the second device
+     * @param p2pIndex                             The index of the P2P capability to query
+     * @param p2pStatus                            Reference in which to return the P2P status
+     *
+     * @return
+     *         - \ref NVML_SUCCESS                 if \a p2pStatus has been set
+     *         - \ref NVML_ERROR_INVALID_ARGUMENT  if \a device1, or \a device2 is invalid, or \a p2pIndex is invalid or \a p2pStatus is NULL
+     *         - \ref NVML_ERROR_NOT_SUPPORTED     if the device or OS does not support this feature
+     *         - \ref NVML_ERROR_UNKNOWN           an error has occurred in underlying topology discovery
+     */
+    nvmlReturn_t DECLDIR nvmlDeviceGetP2PStatus(nvmlDevice_t device1, nvmlDevice_t device2, nvmlGpuP2PCapsIndex_t p2pIndex, nvmlGpuP2PStatus_t *p2pStatus);
+    
+    /**
+     * Retrieves the state of an NVLink between two devices
+     *
+     * For all fully supported products.
+     *
+     * @param device                               The identifier of the target device
+     * @param link                                 The index of the NVLink to query
+     * @param isActive                             Reference in which to return the state of the NVLink
+     *
+     * @return
+     *         - \ref NVML_SUCCESS                 if \a isActive has been set
+     *         - \ref NVML_ERROR_INVALID_ARGUMENT  if \a device is invalid or \a link is invalid or \a isActive is NULL
+     *         - \ref NVML_ERROR_NOT_SUPPORTED     if the device or OS does not support this feature
+     *         - \ref NVML_ERROR_UNKNOWN           an error has occurred in underlying topology discovery
+     */
+    nvmlReturn_t DECLDIR nvmlDeviceGetNvLinkState(nvmlDevice_t device, unsigned int link, nvmlEnableState_t *isActive);
+
     /***************************************************************************************************/
     /** @addtogroup nvmlEvents
      *  @{
@@ -2213,15 +2352,22 @@ extern "C"
 
     nvmlReturn_t DECLDIR ixmlDeviceGetBoardPosition(nvmlDevice_t device, unsigned int *position);
 
+    nvmlReturn_t DECLDIR ixmlDeviceGetBoardPowerUsage(nvmlDevice_t device, unsigned int *power);
+
     nvmlReturn_t DECLDIR ixmlDeviceGetGPUVoltage(nvmlDevice_t device, unsigned int *integer, unsigned int *decimal);
 
     nvmlReturn_t DECLDIR ixmlDeviceGetEccErros(nvmlDevice_t device, unsigned int *single_error, unsigned int *double_error);
 
     nvmlReturn_t DECLDIR ixmlDeviceGetHealth(nvmlDevice_t device, unsigned long long *health);
 
-    nvmlReturn_t DECLDIR ixmlDeviceGetGpuBusyStatus(nvmlDevice_t device, unsigned int *busy_status);
+    nvmlReturn_t DECLDIR ixmlDeviceGetIxLinkInfo(nvmlDevice_t device, nvmlDevice_t device2,
+                                                unsigned int *link_count, unsigned int *port,
+                                                unsigned int *remote_port);
 
-    nvmlReturn_t DECLDIR ixmlDeviceFastClearDevice(nvmlDevice_t device);
+    nvmlReturn_t DECLDIR ixmlDeviceGetIxLinkSpecEventCounter(nvmlDevice_t device, unsigned int link, unsigned int event, unsigned int *counter);
+
+    // lost is 1 when the GPU has fallen off the bus or is otherwise inaccessible.
+    nvmlReturn_t DECLDIR ixmlDeviceGetGpuLost(nvmlDevice_t device, unsigned int *lost);
 
     nvmlReturn_t DECLDIR ixmlDeviceReset(nvmlDevice_t device);
 

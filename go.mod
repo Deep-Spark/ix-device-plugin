@@ -2,11 +2,9 @@ module gitee.com/deep-spark/ix-device-plugin
 
 go 1.26.9
 
-// replace gitee.com/deep-spark/ix-container-runtime => ../ix-container-toolkit
-
 require (
-	gitee.com/deep-spark/go-ixml v0.0.0-20250616014525-a1a4e063554a
-	// gitee.com/deep-spark/ix-container-runtime v0.0.0
+	gitee.com/deep-spark/go-ixml v0.0.0-20261231064047-7de0cbcebf30
+	gitee.com/deep-spark/ix-container-runtime v0.0.0
 	github.com/fsnotify/fsnotify v1.7.0
 	github.com/google/uuid v1.6.0
 	github.com/jochenvg/go-udev v0.0.0-20171110120927-d6b62d56d37b
@@ -48,6 +46,7 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/opencontainers/runtime-spec v1.2.0 // indirect
 	github.com/opencontainers/runtime-tools v0.9.1-0.20221107090550-2e043c6bd626 // indirect
+	github.com/pelletier/go-toml v1.9.5 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
 	github.com/sirupsen/logrus v1.9.3 // indirect
@@ -73,6 +72,8 @@ require (
 )
 
 replace (
+	// Module path is ix-container-runtime, but the Gitee repo is ix-container-toolkit.
+	gitee.com/deep-spark/ix-container-runtime => gitee.com/deep-spark/ix-container-toolkit v0.0.0-20261231065647-bad18cb3cb2a
 	k8s.io/api => k8s.io/api v0.30.3
 	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.30.3
 	k8s.io/apimachinery => k8s.io/apimachinery v0.30.3
