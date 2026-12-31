@@ -1,9 +1,12 @@
-# gitee.com/deep-spark/go-ixml v0.0.0-20250616014525-a1a4e063554a
+# gitee.com/deep-spark/go-ixml v0.0.0-20261231064047-7de0cbcebf30
 ## explicit; go 1.21.6
 gitee.com/deep-spark/go-ixml/pkg/dl
 gitee.com/deep-spark/go-ixml/pkg/ixml
-# gitee.com/deep-spark/ix-container-runtime v0.0.0 => ../ix-container-toolkit
+# gitee.com/deep-spark/ix-container-runtime v0.0.0 => gitee.com/deep-spark/ix-container-toolkit v0.0.0-20261231065647-bad18cb3cb2a
 ## explicit; go 1.26.9
+gitee.com/deep-spark/ix-container-runtime/api/config/v1
+gitee.com/deep-spark/ix-container-runtime/internal/config
+gitee.com/deep-spark/ix-container-runtime/internal/config/image
 gitee.com/deep-spark/ix-container-runtime/internal/discover
 gitee.com/deep-spark/ix-container-runtime/internal/edits
 gitee.com/deep-spark/ix-container-runtime/internal/logger
@@ -114,6 +117,9 @@ github.com/opencontainers/runtime-spec/specs-go
 github.com/opencontainers/runtime-tools/generate
 github.com/opencontainers/runtime-tools/generate/seccomp
 github.com/opencontainers/runtime-tools/validate/capabilities
+# github.com/pelletier/go-toml v1.9.5
+## explicit; go 1.12
+github.com/pelletier/go-toml
 # github.com/pkg/errors v0.9.1
 ## explicit
 github.com/pkg/errors
@@ -717,7 +723,7 @@ tags.cncf.io/container-device-interface/pkg/parser
 # tags.cncf.io/container-device-interface/specs-go v0.8.0
 ## explicit; go 1.19
 tags.cncf.io/container-device-interface/specs-go
-# gitee.com/deep-spark/ix-container-runtime => ../ix-container-toolkit
+# gitee.com/deep-spark/ix-container-runtime => gitee.com/deep-spark/ix-container-toolkit v0.0.0-20261231065647-bad18cb3cb2a
 # k8s.io/api => k8s.io/api v0.30.3
 # k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.30.3
 # k8s.io/apimachinery => k8s.io/apimachinery v0.30.3

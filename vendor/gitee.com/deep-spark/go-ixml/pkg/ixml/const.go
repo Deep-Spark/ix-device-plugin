@@ -13,65 +13,67 @@ package ixml
 import "C"
 
 const (
-	// GPM_METRICS_GET_VERSION as defined in ixml/api.h:441
+	// GPM_METRICS_GET_VERSION as defined in ixml/api.h:509
 	GPM_METRICS_GET_VERSION = 1
-	// MAX_PHYSICAL_BRIDGE as defined in ixml/api.h:455
+	// MAX_PHYSICAL_BRIDGE as defined in ixml/api.h:523
 	MAX_PHYSICAL_BRIDGE = 128
-	// GPM_SUPPORT_VERSION as defined in ixml/api.h:603
+	// GPM_SUPPORT_VERSION as defined in ixml/api.h:671
 	GPM_SUPPORT_VERSION = 1
-	// DEVICE_UUID_BUFFER_SIZE as defined in ixml/api.h:607
+	// DEVICE_UUID_BUFFER_SIZE as defined in ixml/api.h:675
 	DEVICE_UUID_BUFFER_SIZE = 80
-	// SYSTEM_DRIVER_VERSION_BUFFER_SIZE as defined in ixml/api.h:612
+	// SYSTEM_DRIVER_VERSION_BUFFER_SIZE as defined in ixml/api.h:680
 	SYSTEM_DRIVER_VERSION_BUFFER_SIZE = 80
-	// SYSTEM_NVML_VERSION_BUFFER_SIZE as defined in ixml/api.h:617
+	// SYSTEM_NVML_VERSION_BUFFER_SIZE as defined in ixml/api.h:685
 	SYSTEM_NVML_VERSION_BUFFER_SIZE = 80
-	// DEVICE_NAME_BUFFER_SIZE as defined in ixml/api.h:622
+	// DEVICE_NAME_BUFFER_SIZE as defined in ixml/api.h:690
 	DEVICE_NAME_BUFFER_SIZE = 64
-	// DEVICE_NAME_V2_BUFFER_SIZE as defined in ixml/api.h:627
+	// DEVICE_NAME_V2_BUFFER_SIZE as defined in ixml/api.h:695
 	DEVICE_NAME_V2_BUFFER_SIZE = 96
-	// DEVICE_PART_NUMBER_BUFFER_SIZE as defined in ixml/api.h:632
+	// DEVICE_PART_NUMBER_BUFFER_SIZE as defined in ixml/api.h:700
 	DEVICE_PART_NUMBER_BUFFER_SIZE = 80
-	// DEVICE_SERIAL_BUFFER_SIZE as defined in ixml/api.h:637
+	// DEVICE_SERIAL_BUFFER_SIZE as defined in ixml/api.h:705
 	DEVICE_SERIAL_BUFFER_SIZE = 30
-	// DEVICE_VBIOS_VERSION_BUFFER_SIZE as defined in ixml/api.h:642
+	// DEVICE_VBIOS_VERSION_BUFFER_SIZE as defined in ixml/api.h:710
 	DEVICE_VBIOS_VERSION_BUFFER_SIZE = 32
-	// DEVICE_PCI_BUS_ID_BUFFER_SIZE as defined in ixml/api.h:647
+	// DEVICE_PCI_BUS_ID_BUFFER_SIZE as defined in ixml/api.h:715
 	DEVICE_PCI_BUS_ID_BUFFER_SIZE = 32
-	// DEVICE_PCI_BUS_ID_BUFFER_V2_SIZE as defined in ixml/api.h:652
+	// DEVICE_PCI_BUS_ID_BUFFER_V2_SIZE as defined in ixml/api.h:720
 	DEVICE_PCI_BUS_ID_BUFFER_V2_SIZE = 16
-	// HealthSYSHUBError as defined in ixml/api.h:654
+	// NVLINK_MAX_LINKS as defined in ixml/api.h:725
+	NVLINK_MAX_LINKS = 6
+	// HealthSYSHUBError as defined in ixml/api.h:727
 	HealthSYSHUBError = int64(0x0000000000000001)
-	// HealthMCError as defined in ixml/api.h:655
+	// HealthMCError as defined in ixml/api.h:728
 	HealthMCError = int64(0x0000000000000002)
-	// HealthOverTempError as defined in ixml/api.h:656
+	// HealthOverTempError as defined in ixml/api.h:729
 	HealthOverTempError = int64(0x0000000000000004)
-	// HealthOverVoltageError as defined in ixml/api.h:657
+	// HealthOverVoltageError as defined in ixml/api.h:730
 	HealthOverVoltageError = int64(0x0000000000000008)
-	// HealthECCError as defined in ixml/api.h:658
+	// HealthECCError as defined in ixml/api.h:731
 	HealthECCError = int64(0x0000000000000010)
-	// HealthMemoryError as defined in ixml/api.h:659
+	// HealthMemoryError as defined in ixml/api.h:732
 	HealthMemoryError = int64(0x0000000000000020)
-	// HealthPCIEError as defined in ixml/api.h:660
+	// HealthPCIEError as defined in ixml/api.h:733
 	HealthPCIEError = int64(0x0000000000000040)
-	// HealthOK as defined in ixml/api.h:661
+	// HealthOK as defined in ixml/api.h:734
 	HealthOK = int64(0x0000000000000000)
-	// EventTypeSingleBitEccError as defined in ixml/api.h:2006
+	// EventTypeSingleBitEccError as defined in ixml/api.h:2145
 	EventTypeSingleBitEccError = int64(0x0000000000000001)
-	// EventTypeDoubleBitEccError as defined in ixml/api.h:2012
+	// EventTypeDoubleBitEccError as defined in ixml/api.h:2151
 	EventTypeDoubleBitEccError = int64(0x0000000000000002)
-	// EventTypePState as defined in ixml/api.h:2020
+	// EventTypePState as defined in ixml/api.h:2159
 	EventTypePState = int64(0x0000000000000004)
-	// EventTypeXidCriticalError as defined in ixml/api.h:2023
+	// EventTypeXidCriticalError as defined in ixml/api.h:2162
 	EventTypeXidCriticalError = int64(0x0000000000000008)
-	// EventTypeClock as defined in ixml/api.h:2029
+	// EventTypeClock as defined in ixml/api.h:2168
 	EventTypeClock = int64(0x0000000000000010)
-	// EventTypePowerSourceChange as defined in ixml/api.h:2032
+	// EventTypePowerSourceChange as defined in ixml/api.h:2171
 	EventTypePowerSourceChange = int64(0x0000000000000080)
-	// EventMigConfigChange as defined in ixml/api.h:2035
+	// EventMigConfigChange as defined in ixml/api.h:2174
 	EventMigConfigChange = int64(0x0000000000000100)
-	// EventTypeNone as defined in ixml/api.h:2038
+	// EventTypeNone as defined in ixml/api.h:2177
 	EventTypeNone = int64(0x0000000000000000)
-	// EventTypeAll as defined in ixml/api.h:2041
+	// EventTypeAll as defined in ixml/api.h:2180
 	EventTypeAll = (EventTypeNone | EventTypeSingleBitEccError | EventTypeDoubleBitEccError | EventTypePState | EventTypeClock | EventTypeXidCriticalError | EventTypePowerSourceChange | EventMigConfigChange)
 	// NO_UNVERSIONED_FUNC_DEFS as defined in go-ixml/<predefined>:348
 	NO_UNVERSIONED_FUNC_DEFS = 1
@@ -182,10 +184,30 @@ const (
 	FEATURE_ENABLED  EnableState = 1
 )
 
-// ClockType as declared in ixml/api.h:267
+// MemoryErrorType as declared in ixml/api.h:275
+type MemoryErrorType int32
+
+// MemoryErrorType enumeration from ixml/api.h:275
+const (
+	MEMORY_ERROR_TYPE_CORRECTED   MemoryErrorType = iota
+	MEMORY_ERROR_TYPE_UNCORRECTED MemoryErrorType = 1
+	MEMORY_ERROR_TYPE_COUNT       MemoryErrorType = 2
+)
+
+// EccCounterType as declared in ixml/api.h:292
+type EccCounterType int32
+
+// EccCounterType enumeration from ixml/api.h:292
+const (
+	VOLATILE_ECC           EccCounterType = iota
+	AGGREGATE_ECC          EccCounterType = 1
+	ECC_COUNTER_TYPE_COUNT EccCounterType = 2
+)
+
+// ClockType as declared in ixml/api.h:308
 type ClockType int32
 
-// ClockType enumeration from ixml/api.h:267
+// ClockType enumeration from ixml/api.h:308
 const (
 	CLOCK_GRAPHICS ClockType = iota
 	CLOCK_SM       ClockType = 1
@@ -194,10 +216,10 @@ const (
 	CLOCK_COUNT    ClockType = 4
 )
 
-// GpuTopologyLevel as declared in ixml/api.h:306
+// GpuTopologyLevel as declared in ixml/api.h:347
 type GpuTopologyLevel int32
 
-// GpuTopologyLevel enumeration from ixml/api.h:306
+// GpuTopologyLevel enumeration from ixml/api.h:347
 const (
 	TOPOLOGY_INTERNAL   GpuTopologyLevel = iota
 	TOPOLOGY_SINGLE     GpuTopologyLevel = 10
@@ -207,10 +229,37 @@ const (
 	TOPOLOGY_SYSTEM     GpuTopologyLevel = 50
 )
 
-// GpmMetricId as declared in ixml/api.h:395
+// GpuP2PStatus as declared in ixml/api.h:361
+type GpuP2PStatus int32
+
+// GpuP2PStatus enumeration from ixml/api.h:361
+const (
+	P2P_STATUS_OK                         GpuP2PStatus = iota
+	P2P_STATUS_CHIPSET_NOT_SUPPORED       GpuP2PStatus = 1
+	P2P_STATUS_GPU_NOT_SUPPORTED          GpuP2PStatus = 2
+	P2P_STATUS_IOH_TOPOLOGY_NOT_SUPPORTED GpuP2PStatus = 3
+	P2P_STATUS_DISABLED_BY_REGKEY         GpuP2PStatus = 4
+	P2P_STATUS_NOT_SUPPORTED              GpuP2PStatus = 5
+	P2P_STATUS_UNKNOWN                    GpuP2PStatus = 6
+)
+
+// GpuP2PCapsIndex as declared in ixml/api.h:374
+type GpuP2PCapsIndex int32
+
+// GpuP2PCapsIndex enumeration from ixml/api.h:374
+const (
+	P2P_CAPS_INDEX_READ    GpuP2PCapsIndex = iota
+	P2P_CAPS_INDEX_WRITE   GpuP2PCapsIndex = 1
+	P2P_CAPS_INDEX_NVLINK  GpuP2PCapsIndex = 2
+	P2P_CAPS_INDEX_ATOMICS GpuP2PCapsIndex = 3
+	P2P_CAPS_INDEX_PROP    GpuP2PCapsIndex = 4
+	P2P_CAPS_INDEX_UNKNOWN GpuP2PCapsIndex = 5
+)
+
+// GpmMetricId as declared in ixml/api.h:463
 type GpmMetricId int32
 
-// GpmMetricId enumeration from ixml/api.h:395
+// GpmMetricId enumeration from ixml/api.h:463
 const (
 	GPM_METRIC_GRAPHICS_UTIL           GpmMetricId = 1
 	GPM_METRIC_SM_UTIL                 GpmMetricId = 2
@@ -284,19 +333,19 @@ const (
 	GPM_METRIC_MAX                     GpmMetricId = 98
 )
 
-// BridgeChipType as declared in ixml/api.h:464
+// BridgeChipType as declared in ixml/api.h:532
 type BridgeChipType int32
 
-// BridgeChipType enumeration from ixml/api.h:464
+// BridgeChipType enumeration from ixml/api.h:532
 const (
 	BRIDGE_CHIP_PLX  BridgeChipType = iota
 	BRIDGE_CHIP_BRO4 BridgeChipType = 1
 )
 
-// SamplingType as declared in ixml/api.h:502
+// SamplingType as declared in ixml/api.h:570
 type SamplingType int32
 
-// SamplingType enumeration from ixml/api.h:502
+// SamplingType enumeration from ixml/api.h:570
 const (
 	TOTAL_POWER_SAMPLES        SamplingType = iota
 	GPU_UTILIZATION_SAMPLES    SamplingType = 1
@@ -308,20 +357,20 @@ const (
 	SAMPLINGTYPE_COUNT         SamplingType = 7
 )
 
-// PcieUtilCounter as declared in ixml/api.h:514
+// PcieUtilCounter as declared in ixml/api.h:582
 type PcieUtilCounter int32
 
-// PcieUtilCounter enumeration from ixml/api.h:514
+// PcieUtilCounter enumeration from ixml/api.h:582
 const (
 	PCIE_UTIL_TX_BYTES PcieUtilCounter = iota
 	PCIE_UTIL_RX_BYTES PcieUtilCounter = 1
 	PCIE_UTIL_COUNT    PcieUtilCounter = 2
 )
 
-// ValueType as declared in ixml/api.h:529
+// ValueType as declared in ixml/api.h:597
 type ValueType int32
 
-// ValueType enumeration from ixml/api.h:529
+// ValueType enumeration from ixml/api.h:597
 const (
 	VALUE_TYPE_DOUBLE             ValueType = iota
 	VALUE_TYPE_UNSIGNED_INT       ValueType = 1
@@ -331,10 +380,10 @@ const (
 	VALUE_TYPE_COUNT              ValueType = 5
 )
 
-// PerfPolicyType as declared in ixml/api.h:573
+// PerfPolicyType as declared in ixml/api.h:641
 type PerfPolicyType int32
 
-// PerfPolicyType enumeration from ixml/api.h:573
+// PerfPolicyType enumeration from ixml/api.h:641
 const (
 	PERF_POLICY_POWER             PerfPolicyType = iota
 	PERF_POLICY_THERMAL           PerfPolicyType = 1
@@ -347,10 +396,10 @@ const (
 	PERF_POLICY_COUNT             PerfPolicyType = 12
 )
 
-// ComputeMode as declared in ixml/api.h:592
+// ComputeMode as declared in ixml/api.h:660
 type ComputeMode int32
 
-// ComputeMode enumeration from ixml/api.h:592
+// ComputeMode enumeration from ixml/api.h:660
 const (
 	COMPUTEMODE_DEFAULT           ComputeMode = iota
 	COMPUTEMODE_EXCLUSIVE_THREAD  ComputeMode = 1

@@ -1,5 +1,7 @@
-gitee.com/deep-spark/go-ixml v0.0.0-20250616014525-a1a4e063554a h1:jRFwoF/iocqkURd6UXkGpgftP34xcKB24HEc48LZVeM=
-gitee.com/deep-spark/go-ixml v0.0.0-20250616014525-a1a4e063554a/go.mod h1:UBRqak7S0kqCXMu8RTNyFRhoz9qAOPEM5Bl1pB7og8w=
+gitee.com/deep-spark/go-ixml v0.0.0-20261231064047-7de0cbcebf30 h1:Y/l9S11eMKGSAz3Sp88KzkZqxrJrHlHpCAz/NIoP8JE=
+gitee.com/deep-spark/go-ixml v0.0.0-20261231064047-7de0cbcebf30/go.mod h1:UBRqak7S0kqCXMu8RTNyFRhoz9qAOPEM5Bl1pB7og8w=
+gitee.com/deep-spark/ix-container-toolkit v0.0.0-20261231065647-bad18cb3cb2a h1:Sn0neARN+SHG6mcABPlu4Bs2T2bLDuyrt1ykZz3JWlA=
+gitee.com/deep-spark/ix-container-toolkit v0.0.0-20261231065647-bad18cb3cb2a/go.mod h1:D77bqCdo6LCrbumUfforkNJuB/nHw9aaEH+UDvbyIf4=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
@@ -96,6 +98,8 @@ github.com/opencontainers/runtime-tools v0.9.1-0.20221107090550-2e043c6bd626/go.
 github.com/opencontainers/selinux v1.9.1/go.mod h1:2i0OySw99QjzBBQByd1Gr9gSjvuho1lHsJxIJ3gGbJI=
 github.com/opencontainers/selinux v1.11.0 h1:+5Zbo97w3Lbmb3PeqQtpmTkMwsW5nRI3YaLpt7tQ7oU=
 github.com/opencontainers/selinux v1.11.0/go.mod h1:E5dMC3VPuVvVHDYmi78qvhJp8+M586T4DlDRYpFkyec=
+github.com/pelletier/go-toml v1.9.5 h1:4yBQzkHv+7BHq2PQUZF3Mx0IYxG7LsP222s7Agd3ve8=
+github.com/pelletier/go-toml v1.9.5/go.mod h1:u1nR/EPcESfeI/szUZKdtJ0xRNbUoANCkoOuaOx1Y+c=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
